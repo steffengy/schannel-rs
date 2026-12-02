@@ -8,14 +8,25 @@ use std::mem;
 use std::os::windows::prelude::*;
 use std::ptr;
 
-use windows_sys::Win32::Security::Cryptography;
+use crate::bindings::{
+    CertAddCertificateContextToStore, CertAddEncodedCTLToStore, CertAddEncodedCertificateToStore,
+    CertCloseStore, CertDuplicateStore, CertEnumCertificatesInStore, CertOpenStore,
+    PFXExportCertStore, PFXImportCertStore, CERT_STORE_ADD_ALWAYS, CERT_STORE_ADD_NEW,
+    CERT_STORE_ADD_NEWER, CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES, CERT_STORE_ADD_REPLACE_EXISTING,
+    CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES, CERT_STORE_ADD_USE_EXISTING,
+    CERT_STORE_PROV_MEMORY, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG,
+    CERT_SYSTEM_STORE_CURRENT_USER_ID, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID,
+    CERT_SYSTEM_STORE_LOCATION_SHIFT, CRYPT_EXPORTABLE, CRYPT_INTEGER_BLOB, CRYPT_MACHINE_KEYSET,
+    EXPORT_PRIVATE_KEYS, HCERTSTORE, HCRYPTPROV_LEGACY, PKCS12_INCLUDE_EXTENDED_PROPERTIES,
+    PKCS12_NO_PERSIST_KEY, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+};
 
 use crate::cert_context::CertContext;
 use crate::ctl_context::CtlContext;
 use crate::Inner;
 
 /// Representation of certificate store on Windows, wrapping a `HCERTSTORE`.
-pub struct CertStore(Cryptography::HCERTSTORE);
+pub struct CertStore(HCERTSTORE);
 
 unsafe impl Sync for CertStore {}
 unsafe impl Send for CertStore {}
@@ -29,18 +40,18 @@ impl fmt::Debug for CertStore {
 impl Drop for CertStore {
     fn drop(&mut self) {
         unsafe {
-            Cryptography::CertCloseStore(self.0, 0);
+            CertCloseStore(self.0, 0);
         }
     }
 }
 
 impl Clone for CertStore {
     fn clone(&self) -> CertStore {
-        unsafe { CertStore(Cryptography::CertDuplicateStore(self.0)) }
+        unsafe { CertStore(CertDuplicateStore(self.0)) }
     }
 }
 
-inner!(CertStore, Cryptography::HCERTSTORE);
+inner!(CertStore, HCERTSTORE);
 
 /// Argument to the `add_cert` function indicating how a certificate should be
 /// added to a `CertStore`.
@@ -48,11 +59,11 @@ pub enum CertAdd {
     /// The function makes no check for an existing matching certificate or link
     /// to a matching certificate. A new certificate is always added to the
     /// store. This can lead to duplicates in a store.
-    Always = Cryptography::CERT_STORE_ADD_ALWAYS as isize,
+    Always = CERT_STORE_ADD_ALWAYS as isize,
 
     /// If a matching certificate or a link to a matching certificate exists,
     /// the operation fails.
-    New = Cryptography::CERT_STORE_ADD_NEW as isize,
+    New = CERT_STORE_ADD_NEW as isize,
 
     /// If a matching certificate or a link to a matching certificate exists and
     /// the NotBefore time of the existing context is equal to or greater than
@@ -63,7 +74,7 @@ pub enum CertAdd {
     /// deleted and a new certificate is created and added to the store. If a
     /// matching certificate or a link to a matching certificate does not exist,
     /// a new link is added.
-    Newer = Cryptography::CERT_STORE_ADD_NEWER as isize,
+    Newer = CERT_STORE_ADD_NEWER as isize,
 
     /// If a matching certificate or a link to a matching certificate exists and
     /// the NotBefore time of the existing context is equal to or greater than
@@ -73,19 +84,18 @@ pub enum CertAdd {
     /// time of the new context being added, the existing context is deleted
     /// before creating and adding the new context. The new added context
     /// inherits properties from the existing certificate.
-    NewerInheritProperties = Cryptography::CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES as isize,
+    NewerInheritProperties = CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES as isize,
 
     /// If a link to a matching certificate exists, that existing certificate or
     /// link is deleted and a new certificate is created and added to the store.
     /// If a matching certificate or a link to a matching certificate does not
     /// exist, a new link is added.
-    ReplaceExisting = Cryptography::CERT_STORE_ADD_REPLACE_EXISTING as isize,
+    ReplaceExisting = CERT_STORE_ADD_REPLACE_EXISTING as isize,
 
     /// If a matching certificate exists in the store, the existing context is
     /// not replaced. The existing context inherits properties from the new
     /// certificate.
-    ReplaceExistingInheritProperties =
-        Cryptography::CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES as isize,
+    ReplaceExistingInheritProperties = CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES as isize,
 
     /// If a matching certificate or a link to a matching certificate exists,
     /// that existing certificate or link is used and properties from the
@@ -94,7 +104,7 @@ pub enum CertAdd {
     ///
     /// If a matching certificate or a link to a matching certificate does
     /// not exist, a new certificate is added.
-    UseExisting = Cryptography::CERT_STORE_ADD_USE_EXISTING as isize,
+    UseExisting = CERT_STORE_ADD_USE_EXISTING as isize,
 }
 
 impl CertStore {
@@ -120,7 +130,7 @@ impl CertStore {
     /// The password must also be provided to decrypt the encoded data.
     pub fn import_pkcs12(data: &[u8], password: Option<&str>) -> io::Result<CertStore> {
         unsafe {
-            let blob = Cryptography::CRYPT_INTEGER_BLOB {
+            let blob = CRYPT_INTEGER_BLOB {
                 cbData: data.len() as u32,
                 pbData: data.as_ptr() as *mut u8,
             };
@@ -132,11 +142,7 @@ impl CertStore {
             });
             let password = password.as_ref().map(|s| s.as_ptr());
             let password = password.unwrap_or(ptr::null());
-            let res = Cryptography::PFXImportCertStore(
-                &blob,
-                password,
-                Cryptography::CRYPT_KEY_FLAGS::default(),
-            );
+            let res = PFXImportCertStore(&blob, password, 0);
             if !res.is_null() {
                 Ok(CertStore(res))
             } else {
@@ -160,13 +166,8 @@ impl CertStore {
     pub fn add_cert(&mut self, cx: &CertContext, how: CertAdd) -> io::Result<CertContext> {
         unsafe {
             let how = how as u32;
-            let mut ret = ptr::null_mut();
-            let res = Cryptography::CertAddCertificateContextToStore(
-                self.0,
-                cx.as_inner(),
-                how,
-                &mut ret,
-            );
+            let mut ret = ptr::null();
+            let res = CertAddCertificateContextToStore(self.0, cx.as_inner(), how, &mut ret);
             if res == 0 {
                 Err(io::Error::last_os_error())
             } else {
@@ -183,22 +184,22 @@ impl CertStore {
         unsafe {
             let password = password.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
             let mut blob = mem::zeroed();
-            let res = Cryptography::PFXExportCertStore(
+            let res = PFXExportCertStore(
                 self.0,
                 &mut blob,
                 password.as_ptr(),
-                Cryptography::EXPORT_PRIVATE_KEYS,
+                EXPORT_PRIVATE_KEYS as u32,
             );
             if res == 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut ret = Vec::with_capacity(blob.cbData as usize);
             blob.pbData = ret.as_mut_ptr();
-            let res = Cryptography::PFXExportCertStore(
+            let res = PFXExportCertStore(
                 self.0,
                 &mut blob,
                 password.as_ptr(),
-                Cryptography::EXPORT_PRIVATE_KEYS,
+                EXPORT_PRIVATE_KEYS as u32,
             );
             if res == 0 {
                 return Err(io::Error::last_os_error());
@@ -227,7 +228,7 @@ impl<'a> Iterator for Certs<'a> {
                 ptr
             });
             let cur = cur.unwrap_or(ptr::null_mut());
-            let next = Cryptography::CertEnumCertificatesInStore(self.store.0, cur);
+            let next = CertEnumCertificatesInStore(self.store.0, cur);
 
             if next.is_null() {
                 self.cur = None;
@@ -270,7 +271,7 @@ impl CertStoreBuilder {
     /// Registry-backed stores are opened with read access, and attempts to
     /// modify the store fail. By default, read-only access is not requested.
     pub fn read_only(&mut self) -> &mut CertStoreBuilder {
-        self.flags |= Cryptography::CERT_STORE_READONLY_FLAG;
+        self.flags |= CERT_STORE_READONLY_FLAG as u32;
         self
     }
 
@@ -278,14 +279,14 @@ impl CertStoreBuilder {
     ///
     /// Common valid values for `which` are "My", "Root", "Trust", "CA".
     pub fn open_current_user(&self, which: &str) -> io::Result<CertStore> {
-        self.open(which, Cryptography::CERT_SYSTEM_STORE_CURRENT_USER_ID)
+        self.open(which, CERT_SYSTEM_STORE_CURRENT_USER_ID as u32)
     }
 
     /// Opens the specified certificate store for the local machine.
     ///
     /// Common valid values for `which` are "My", "Root", "Trust", "CA".
     pub fn open_local_machine(&self, which: &str) -> io::Result<CertStore> {
-        self.open(which, Cryptography::CERT_SYSTEM_STORE_LOCAL_MACHINE_ID)
+        self.open(which, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID as u32)
     }
 
     fn open(&self, which: &str, location: u32) -> io::Result<CertStore> {
@@ -294,14 +295,14 @@ impl CertStoreBuilder {
             .encode_wide()
             .chain(Some(0))
             .collect::<Vec<_>>();
-        let flags = self.flags | (location << Cryptography::CERT_SYSTEM_STORE_LOCATION_SHIFT);
+        let flags = self.flags | (location << CERT_SYSTEM_STORE_LOCATION_SHIFT);
 
         // Keep the name alive while opening the store.
         let store = unsafe {
-            Cryptography::CertOpenStore(
-                Cryptography::CERT_STORE_PROV_SYSTEM_W,
-                Cryptography::CERT_QUERY_ENCODING_TYPE::default(),
-                Cryptography::HCRYPTPROV_LEGACY::default(),
+            CertOpenStore(
+                CERT_STORE_PROV_SYSTEM_W,
+                0,
+                HCRYPTPROV_LEGACY::default(),
                 flags,
                 data.as_ptr() as *mut _,
             )
@@ -336,7 +337,7 @@ impl PfxImportOptions {
     ///
     /// If not set, private keys are persisted on disk and must be manually deleted.
     pub fn no_persist_key(&mut self, no_persist_key: bool) -> &mut PfxImportOptions {
-        self.flag(Cryptography::PKCS12_NO_PERSIST_KEY, no_persist_key)
+        self.flag(PKCS12_NO_PERSIST_KEY as u32, no_persist_key)
     }
 
     /// If set, all extended properties of the certificate will be imported.
@@ -345,7 +346,7 @@ impl PfxImportOptions {
         include_extended_properties: bool,
     ) -> &mut PfxImportOptions {
         self.flag(
-            Cryptography::PKCS12_INCLUDE_EXTENDED_PROPERTIES,
+            PKCS12_INCLUDE_EXTENDED_PROPERTIES as u32,
             include_extended_properties,
         )
     }
@@ -355,7 +356,7 @@ impl PfxImportOptions {
         &mut self,
         exportable_private_key: bool,
     ) -> &mut PfxImportOptions {
-        self.flag(Cryptography::CRYPT_EXPORTABLE, exportable_private_key)
+        self.flag(CRYPT_EXPORTABLE as u32, exportable_private_key)
     }
 
     fn flag(&mut self, flag: u32, set: bool) -> &mut PfxImportOptions {
@@ -369,19 +370,19 @@ impl PfxImportOptions {
 
     /// If set, the private keys are stored under the local computer and not under the current user.
     pub fn machine_keyset(&mut self, machine_keyset: bool) -> &mut PfxImportOptions {
-        self.flag(Cryptography::CRYPT_MACHINE_KEYSET, machine_keyset)
+        self.flag(CRYPT_MACHINE_KEYSET as u32, machine_keyset)
     }
 
     /// Imports certificates from a PKCS #12 archive, returning a `CertStore` containing them.
     pub fn import(&self, data: &[u8]) -> io::Result<CertStore> {
         unsafe {
-            let blob = Cryptography::CRYPT_INTEGER_BLOB {
+            let blob = CRYPT_INTEGER_BLOB {
                 cbData: cmp::min(data.len(), u32::max_value() as usize) as u32,
                 pbData: data.as_ptr() as *mut _,
             };
             let password = self.password.as_ref().map_or(ptr::null(), |p| p.as_ptr());
 
-            let store = Cryptography::PFXImportCertStore(&blob, password, self.flags);
+            let store = PFXImportCertStore(&blob, password, self.flags);
             if !store.is_null() {
                 Ok(CertStore(store))
             } else {
@@ -403,11 +404,11 @@ impl Memory {
     /// Initially the returned certificate store contains no certificates.
     pub fn new() -> io::Result<Memory> {
         unsafe {
-            let store = Cryptography::CertOpenStore(
-                Cryptography::CERT_STORE_PROV_MEMORY,
-                Cryptography::CERT_QUERY_ENCODING_TYPE::default(),
-                Cryptography::HCRYPTPROV_LEGACY::default(),
-                Cryptography::CERT_OPEN_STORE_FLAGS::default(),
+            let store = CertOpenStore(
+                CERT_STORE_PROV_MEMORY,
+                0,
+                HCRYPTPROV_LEGACY::default(),
+                0,
                 ptr::null_mut(),
             );
             if !store.is_null() {
@@ -423,14 +424,14 @@ impl Memory {
     /// For example the bytes could be a DER-encoded certificate.
     pub fn add_encoded_certificate(&mut self, cert: &[u8]) -> io::Result<CertContext> {
         unsafe {
-            let mut cert_context = ptr::null_mut();
+            let mut cert_context = ptr::null();
 
-            let res = Cryptography::CertAddEncodedCertificateToStore(
+            let res = CertAddEncodedCertificateToStore(
                 (self.0).0,
-                Cryptography::X509_ASN_ENCODING | Cryptography::PKCS_7_ASN_ENCODING,
+                (X509_ASN_ENCODING | PKCS_7_ASN_ENCODING) as u32,
                 cert.as_ptr(),
                 cert.len() as u32,
-                Cryptography::CERT_STORE_ADD_ALWAYS,
+                CERT_STORE_ADD_ALWAYS as u32,
                 &mut cert_context,
             );
             if res != 0 {
@@ -446,14 +447,14 @@ impl Memory {
     /// This can be created through the `ctl_context::Builder` type.
     pub fn add_encoded_ctl(&mut self, ctl: &[u8]) -> io::Result<CtlContext> {
         unsafe {
-            let mut ctl_context = ptr::null_mut();
+            let mut ctl_context = ptr::null();
 
-            let res = Cryptography::CertAddEncodedCTLToStore(
+            let res = CertAddEncodedCTLToStore(
                 (self.0).0,
-                Cryptography::X509_ASN_ENCODING | Cryptography::PKCS_7_ASN_ENCODING,
+                (X509_ASN_ENCODING | PKCS_7_ASN_ENCODING) as u32,
                 ctl.as_ptr(),
                 ctl.len() as u32,
-                Cryptography::CERT_STORE_ADD_ALWAYS,
+                CERT_STORE_ADD_ALWAYS as u32,
                 &mut ctl_context,
             );
             if res != 0 {

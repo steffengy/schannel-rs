@@ -3,29 +3,32 @@
 use std::mem;
 use std::slice;
 
-use windows_sys::Win32::Security::Cryptography;
+use crate::bindings::{
+    CertDuplicateCertificateChain, CertFreeCertificateChain, CERT_CHAIN_CONTEXT,
+    CERT_CHAIN_ELEMENT, CERT_SIMPLE_CHAIN,
+};
 
 use crate::cert_context::CertContext;
 use crate::Inner;
 
 /// A certificate chain context (consisting of multiple chains)
-pub struct CertChainContext(pub(crate) *mut Cryptography::CERT_CHAIN_CONTEXT);
-inner!(CertChainContext, *mut Cryptography::CERT_CHAIN_CONTEXT);
+pub struct CertChainContext(pub(crate) *mut CERT_CHAIN_CONTEXT);
+inner!(CertChainContext, *mut CERT_CHAIN_CONTEXT);
 
 unsafe impl Sync for CertChainContext {}
 unsafe impl Send for CertChainContext {}
 
 impl Clone for CertChainContext {
     fn clone(&self) -> Self {
-        let rced = unsafe { Cryptography::CertDuplicateCertificateChain(self.0) };
-        CertChainContext(rced)
+        let rced = unsafe { CertDuplicateCertificateChain(self.0) };
+        CertChainContext(rced as *mut _)
     }
 }
 
 impl Drop for CertChainContext {
     fn drop(&mut self) {
         unsafe {
-            Cryptography::CertFreeCertificateChain(self.0);
+            CertFreeCertificateChain(self.0);
         }
     }
 }
@@ -67,7 +70,7 @@ impl CertChainContext {
 }
 
 /// A (simple) certificate chain
-pub struct CertChain(*mut Cryptography::CERT_SIMPLE_CHAIN, CertChainContext);
+pub struct CertChain(*mut CERT_SIMPLE_CHAIN, CertChainContext);
 
 impl CertChain {
     /// Returns the number of certificates in the chain
@@ -85,7 +88,7 @@ impl CertChain {
         let elements = unsafe {
             let cert_chain = *self.0;
             slice::from_raw_parts(
-                cert_chain.rgpElement as *mut &mut Cryptography::CERT_CHAIN_ELEMENT,
+                cert_chain.rgpElement as *mut &mut CERT_CHAIN_ELEMENT,
                 cert_chain.cElement as usize,
             )
         };

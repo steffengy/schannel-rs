@@ -6,9 +6,15 @@ use std::ptr;
 use std::sync::Once;
 use std::thread;
 
-use windows_sys::Win32::Foundation;
-use windows_sys::Win32::Security::Cryptography;
-use windows_sys::Win32::System::{SystemInformation, Time};
+use crate::bindings::{
+    szOID_RSA_SHA256RSA, CertCreateSelfSignCertificate, CertStrToNameW, CryptAcquireContextW,
+    CryptGenKey, FileTimeToSystemTime, GetSystemTime, SystemTimeToFileTime, AT_SIGNATURE,
+    CERT_E_CN_NO_MATCH, CERT_E_EXPIRED, CERT_E_UNTRUSTEDROOT, CERT_X500_NAME_STR,
+    CRYPT_ALGORITHM_IDENTIFIER, CRYPT_EXPORTABLE, CRYPT_INTEGER_BLOB, CRYPT_KEY_PROV_INFO,
+    CRYPT_MACHINE_KEYSET, CRYPT_NEWKEYSET, FILETIME, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE,
+    PROV_RSA_FULL, SEC_E_ALGORITHM_MISMATCH, SEC_E_UNSUPPORTED_FUNCTION, SYSTEMTIME,
+    X509_ASN_ENCODING,
+};
 
 use crate::alpn_list::AlpnList;
 use crate::cert_context::{CertContext, HashAlgorithm, KeySpec};
@@ -42,7 +48,7 @@ fn invalid_algorithms() {
         .acquire(Direction::Outbound);
     assert_eq!(
         creds.err().unwrap().raw_os_error().unwrap(),
-        Foundation::SEC_E_ALGORITHM_MISMATCH as i32
+        SEC_E_ALGORITHM_MISMATCH as i32
     );
 }
 
@@ -87,7 +93,7 @@ fn invalid_protocol() {
     let err = unwrap_handshake(err);
     assert_eq!(
         err.raw_os_error().unwrap(),
-        Foundation::SEC_E_UNSUPPORTED_FUNCTION as i32
+        SEC_E_UNSUPPORTED_FUNCTION as i32
     );
 }
 
@@ -139,10 +145,7 @@ fn expired_cert() {
         .err()
         .unwrap();
     let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_EXPIRED as i32
-    );
+    assert_eq!(err.raw_os_error().unwrap(), CERT_E_EXPIRED as i32);
 }
 
 #[test]
@@ -157,10 +160,7 @@ fn self_signed_cert() {
         .err()
         .unwrap();
     let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
-    );
+    assert_eq!(err.raw_os_error().unwrap(), CERT_E_UNTRUSTEDROOT as i32);
 }
 
 #[test]
@@ -192,10 +192,7 @@ fn wrong_host_cert() {
         .err()
         .unwrap();
     let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_CN_NO_MATCH as i32
-    );
+    assert_eq!(err.raw_os_error().unwrap(), CERT_E_CN_NO_MATCH as i32);
 }
 
 #[test]
@@ -242,10 +239,7 @@ fn validation_failure_is_permanent() {
     };
     stream.get_ref().set_nonblocking(false).unwrap();
     let err = unwrap_handshake(stream.handshake().err().unwrap());
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
-    );
+    assert_eq!(err.raw_os_error().unwrap(), CERT_E_UNTRUSTEDROOT as i32);
 }
 
 #[test]
@@ -274,7 +268,7 @@ fn verify_callback_success() {
 #[test]
 fn tls_13() {
     if env::var("SCHANNEL_SKIP_TLS_13_TEST") == Ok("1".to_owned()) {
-        return
+        return;
     }
 
     let creds = SchannelCred::builder()
@@ -306,18 +300,13 @@ fn verify_callback_error() {
         .domain("google.com")
         .verify_callback(|validation_result| {
             assert!(validation_result.result().is_ok());
-            Err(io::Error::from_raw_os_error(
-                Foundation::CERT_E_UNTRUSTEDROOT,
-            ))
+            Err(io::Error::from_raw_os_error(CERT_E_UNTRUSTEDROOT))
         })
         .connect(creds, stream)
         .err()
         .unwrap();
     let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
-    );
+    assert_eq!(err.raw_os_error().unwrap(), CERT_E_UNTRUSTEDROOT as i32);
 }
 
 #[test]
@@ -329,7 +318,8 @@ fn verify_callback_gives_failed_cert() {
     let err = tls_stream::Builder::new()
         .domain("self-signed.badssl.com")
         .verify_callback(|validation_result| {
-            let expected_finger = include_bytes!("../test/self-signed.badssl.com.cer.sha1").to_vec();
+            let expected_finger =
+                include_bytes!("../test/self-signed.badssl.com.cer.sha1").to_vec();
             assert_eq!(
                 validation_result
                     .failed_certificate()
@@ -338,18 +328,13 @@ fn verify_callback_gives_failed_cert() {
                     .unwrap(),
                 expected_finger
             );
-            Err(io::Error::from_raw_os_error(
-                Foundation::CERT_E_UNTRUSTEDROOT,
-            ))
+            Err(io::Error::from_raw_os_error(CERT_E_UNTRUSTEDROOT))
         })
         .connect(creds, stream)
         .err()
         .unwrap();
     let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
-    );
+    assert_eq!(err.raw_os_error().unwrap(), CERT_E_UNTRUSTEDROOT as i32);
 }
 
 #[test]
@@ -440,21 +425,21 @@ fn install_certificate() -> io::Result<CertContext> {
             .encode_utf16()
             .chain(Some(0))
             .collect::<Vec<_>>();
-        let res = Cryptography::CryptAcquireContextW(
+        let res = CryptAcquireContextW(
             &mut provider,
             buffer.as_ptr(),
             ptr::null(),
-            Cryptography::PROV_RSA_FULL,
-            Cryptography::CRYPT_MACHINE_KEYSET,
+            PROV_RSA_FULL as u32,
+            CRYPT_MACHINE_KEYSET as u32,
         );
         if res == 0 {
             // create a new key container (since it does not exist)
-            let res = Cryptography::CryptAcquireContextW(
+            let res = CryptAcquireContextW(
                 &mut provider,
                 buffer.as_ptr(),
                 ptr::null(),
-                Cryptography::PROV_RSA_FULL,
-                Cryptography::CRYPT_NEWKEYSET | Cryptography::CRYPT_MACHINE_KEYSET,
+                PROV_RSA_FULL as u32,
+                (CRYPT_NEWKEYSET | CRYPT_MACHINE_KEYSET) as u32,
             );
             if res == 0 {
                 return Err(Error::last_os_error());
@@ -462,10 +447,10 @@ fn install_certificate() -> io::Result<CertContext> {
         }
 
         // create a new keypair (RSA-2048)
-        let res = Cryptography::CryptGenKey(
+        let res = CryptGenKey(
             provider,
-            Cryptography::AT_SIGNATURE,
-            0x0800 << 16 | Cryptography::CRYPT_EXPORTABLE,
+            AT_SIGNATURE as u32,
+            (0x0800 << 16 | CRYPT_EXPORTABLE) as u32,
             &mut hkey,
         );
         if res == 0 {
@@ -479,10 +464,10 @@ fn install_certificate() -> io::Result<CertContext> {
             .collect::<Vec<_>>();
         let mut cname_buffer: [u16; 257] = mem::zeroed();
         let mut cname_len = cname_buffer.len() as u32;
-        let res = Cryptography::CertStrToNameW(
-            Cryptography::X509_ASN_ENCODING,
+        let res = CertStrToNameW(
+            X509_ASN_ENCODING as u32,
             name.as_ptr(),
-            Cryptography::CERT_X500_NAME_STR,
+            CERT_X500_NAME_STR as u32,
             ptr::null_mut(),
             cname_buffer.as_mut_ptr() as *mut u8,
             &mut cname_len,
@@ -492,27 +477,27 @@ fn install_certificate() -> io::Result<CertContext> {
             return Err(Error::last_os_error());
         }
 
-        let subject_issuer = Cryptography::CRYPT_INTEGER_BLOB {
+        let mut subject_issuer = CRYPT_INTEGER_BLOB {
             cbData: cname_len,
             pbData: cname_buffer.as_ptr() as *mut u8,
         };
-        let key_provider = Cryptography::CRYPT_KEY_PROV_INFO {
+        let mut key_provider = CRYPT_KEY_PROV_INFO {
             pwszContainerName: buffer.as_mut_ptr(),
             pwszProvName: ptr::null_mut(),
-            dwProvType: Cryptography::PROV_RSA_FULL,
-            dwFlags: Cryptography::CRYPT_MACHINE_KEYSET,
+            dwProvType: PROV_RSA_FULL as u32,
+            dwFlags: CRYPT_MACHINE_KEYSET as u32,
             cProvParam: 0,
             rgProvParam: ptr::null_mut(),
-            dwKeySpec: Cryptography::AT_SIGNATURE,
+            dwKeySpec: AT_SIGNATURE as u32,
         };
-        let sig_algorithm = Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
-            pszObjId: Cryptography::szOID_RSA_SHA256RSA as *mut _,
+        let mut sig_algorithm = CRYPT_ALGORITHM_IDENTIFIER {
+            pszObjId: szOID_RSA_SHA256RSA as *mut _,
             Parameters: mem::zeroed(),
         };
-        let mut expiration_date: Foundation::SYSTEMTIME = mem::zeroed();
-        SystemInformation::GetSystemTime(&mut expiration_date);
-        let mut file_time: Foundation::FILETIME = mem::zeroed();
-        let res = Time::SystemTimeToFileTime(&expiration_date, &mut file_time);
+        let mut expiration_date: SYSTEMTIME = mem::zeroed();
+        GetSystemTime(&mut expiration_date);
+        let mut file_time: FILETIME = mem::zeroed();
+        let res = SystemTimeToFileTime(&expiration_date, &mut file_time);
         if res == 0 {
             return Err(Error::last_os_error());
         }
@@ -522,20 +507,20 @@ fn install_certificate() -> io::Result<CertContext> {
         timestamp += (1E9 as u64) / 100 * (60 * 60 * 24);
         file_time.dwLowDateTime = timestamp as u32;
         file_time.dwHighDateTime = (timestamp >> 32) as u32;
-        let res = Time::FileTimeToSystemTime(&file_time, &mut expiration_date);
+        let res = FileTimeToSystemTime(&file_time, &mut expiration_date);
         if res == 0 {
             return Err(Error::last_os_error());
         }
 
         // create a self signed certificate
-        let cert_context = Cryptography::CertCreateSelfSignCertificate(
-            Cryptography::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default(),
-            &subject_issuer,
-            Cryptography::CERT_CREATE_SELFSIGN_FLAGS::default(),
-            &key_provider,
-            &sig_algorithm,
+        let cert_context = CertCreateSelfSignCertificate(
+            HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default(),
+            &mut subject_issuer,
+            0,
+            &mut key_provider,
+            &mut sig_algorithm,
             ptr::null_mut(),
-            &expiration_date,
+            &mut expiration_date,
             ptr::null_mut(),
         );
         if cert_context.is_null() {
@@ -955,7 +940,7 @@ fn test_alpn_list() {
 fn test_renegotiation_corruption() {
     // This did not reproduce with 2 MB so not sure how reliant this test is.
     let payload_size = 4 * 1024 * 1024;
-    
+
     let mut protos = vec![Protocol::Tls12];
     if std::env::var("SCHANNEL_SKIP_TLS_13_TEST") != Ok("1".to_owned()) {
         protos.push(Protocol::Tls13);
@@ -963,7 +948,7 @@ fn test_renegotiation_corruption() {
 
     for proto in protos {
         let mut data_to_send = vec![0u8; payload_size];
-        let pattern = [0,1,2,3,4];
+        let pattern = [0, 1, 2, 3, 4];
         for (i, byte) in data_to_send.iter_mut().enumerate() {
             *byte = pattern[i % pattern.len()];
         }
@@ -1027,7 +1012,7 @@ fn test_renegotiation_corruption() {
         let mut res = tls_stream::Builder::new()
             .domain("localhost")
             .connect(creds, tcp_stream);
-        
+
         let mut client_tls = loop {
             match res {
                 Ok(s) => break s,
@@ -1045,7 +1030,7 @@ fn test_renegotiation_corruption() {
             match client_tls.write(chunk) {
                 Ok(n) => total_sent += n,
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    // FORCE THE ISSUE: 
+                    // FORCE THE ISSUE:
                     // While waiting for buffer space, try to read.
                     // This pulls in the NewSessionTicket and triggers SEC_I_RENEGOTIATE.
                     let mut dummy = [0u8; 1];
@@ -1058,8 +1043,14 @@ fn test_renegotiation_corruption() {
         let received_data = server_handle.join().expect("Server thread panicked");
 
         // 5. Validation
-        assert_eq!(received_data.len(), payload_size, "{:?} Data length mismatch!", proto);
-        let mismatch_count = received_data.iter()
+        assert_eq!(
+            received_data.len(),
+            payload_size,
+            "{:?} Data length mismatch!",
+            proto
+        );
+        let mismatch_count = received_data
+            .iter()
             .zip(data_to_send.iter())
             .filter(|(a, b)| a != b)
             .count();
@@ -1067,6 +1058,10 @@ fn test_renegotiation_corruption() {
         // Calculate any difference in length as well
         let length_diff = (received_data.len() as i128 - data_to_send.len() as i128).abs();
 
-        assert_eq!(mismatch_count, 0, "{:?} DATA CORRUPTION DETECTED: {} bytes do not match (Length diff: {})", proto, mismatch_count, length_diff);
+        assert_eq!(
+            mismatch_count, 0,
+            "{:?} DATA CORRUPTION DETECTED: {} bytes do not match (Length diff: {})",
+            proto, mismatch_count, length_diff
+        );
     }
 }

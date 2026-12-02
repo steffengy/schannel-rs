@@ -22,7 +22,7 @@ jobs:
         channel: [nightly]
         include:
           - target: i686-pc-windows-gnu
-            channel: 1.71.0
+            channel: 1.85.0
             os: windows-2022
     steps:
       - uses: actions/checkout@v3
@@ -30,6 +30,7 @@ jobs:
         with:
           toolchain: ${{ matrix.channel }}
           target: ${{ matrix.target }}
+          components: rustfmt
       - if: matrix.target == 'i686-pc-windows-gnu'
         uses: MinoruSekine/setup-scoop@main
       - if: matrix.target == 'i686-pc-windows-gnu'
@@ -38,5 +39,10 @@ jobs:
           Join-Path (Resolve-Path ~).Path "scoop\apps\mingw\current\bin" >> $env:GITHUB_PATH
       - shell: cmd
         run: powershell ./update_test_cert.ps1
-      - run: cargo +${{ matrix.channel }} build --tests --target ${{ matrix.target }}
-      - run: cargo +${{ matrix.channel }} test --target ${{ matrix.target }}
+      # The dev-dependencies (windows-bindgen) require a newer compiler than the MSRV
+      - if: matrix.channel == '1.85.0'
+        run: cargo +${{ matrix.channel }} build --target ${{ matrix.target }}
+      - if: matrix.channel != '1.85.0'
+        run: cargo +${{ matrix.channel }} build --tests --target ${{ matrix.target }}
+      - if: matrix.channel != '1.85.0'
+        run: cargo +${{ matrix.channel }} test --target ${{ matrix.target }}
