@@ -26,6 +26,9 @@ jobs:
             os: windows-2022
     steps:
       - uses: actions/checkout@v3
+      - run: cargo generate-lockfile
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: "fallback"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.channel }}
