@@ -3,16 +3,19 @@ use std::io::{self, Error, Read, Write};
 use std::mem;
 use std::net::{TcpListener, TcpStream};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
 use std::thread;
+use std::time::{Duration, SystemTime};
 
 use windows_sys::Win32::Foundation;
 use windows_sys::Win32::Security::Cryptography;
 use windows_sys::Win32::System::{SystemInformation, Time};
 
 use crate::alpn_list::AlpnList;
-use crate::cert_context::{CertContext, HashAlgorithm, KeySpec};
+use crate::cert_context::{CertContext, KeySpec};
 use crate::cert_store::{CertAdd, CertStore, Memory};
+use crate::crypt_key::CryptKey;
 use crate::crypt_prov::{AcquireOptions, ProviderType};
 use crate::schannel_cred::{Algorithm, Direction, Protocol, SchannelCred};
 use crate::tls_stream::{self, HandshakeError};
@@ -128,90 +131,6 @@ fn valid_protocol_with_intermediate_certs() {
 }
 
 #[test]
-fn expired_cert() {
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("expired.badssl.com:443").unwrap();
-    let err = tls_stream::Builder::new()
-        .domain("expired.badssl.com")
-        .connect(creds, stream)
-        .err()
-        .unwrap();
-    let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_EXPIRED as i32
-    );
-}
-
-#[test]
-fn self_signed_cert() {
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("self-signed.badssl.com:443").unwrap();
-    let err = tls_stream::Builder::new()
-        .domain("self-signed.badssl.com")
-        .connect(creds, stream)
-        .err()
-        .unwrap();
-    let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
-    );
-}
-
-#[test]
-fn self_signed_cert_manual_trust() {
-    let cert = include_bytes!("../test/self-signed.badssl.com.cer");
-    let mut store = Memory::new().unwrap();
-    store.add_encoded_certificate(cert).unwrap();
-
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("self-signed.badssl.com:443").unwrap();
-    tls_stream::Builder::new()
-        .domain("self-signed.badssl.com")
-        .cert_store(store.into_store())
-        .connect(creds, stream)
-        .unwrap();
-}
-
-#[test]
-fn wrong_host_cert() {
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("wrong.host.badssl.com:443").unwrap();
-    let err = tls_stream::Builder::new()
-        .domain("wrong.host.badssl.com")
-        .connect(creds, stream)
-        .err()
-        .unwrap();
-    let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_CN_NO_MATCH as i32
-    );
-}
-
-#[test]
-fn wrong_host_cert_ignored() {
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("wrong.host.badssl.com:443").unwrap();
-    tls_stream::Builder::new()
-        .domain("wrong.host.badssl.com")
-        .accept_invalid_hostnames(true)
-        .connect(creds, stream)
-        .unwrap();
-}
-
-#[test]
 fn shutdown() {
     let creds = SchannelCred::builder()
         .acquire(Direction::Outbound)
@@ -222,53 +141,6 @@ fn shutdown() {
         .connect(creds, stream)
         .unwrap();
     stream.shutdown().unwrap();
-}
-
-#[test]
-fn validation_failure_is_permanent() {
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("self-signed.badssl.com:443").unwrap();
-    // temporarily switch to nonblocking to allow us to construct the stream
-    // without validating
-    stream.set_nonblocking(true).unwrap();
-    let stream = tls_stream::Builder::new()
-        .domain("self-signed.badssl.com")
-        .connect(creds, stream);
-    let stream = match stream {
-        Err(HandshakeError::Interrupted(s)) => s,
-        _ => panic!(),
-    };
-    stream.get_ref().set_nonblocking(false).unwrap();
-    let err = unwrap_handshake(stream.handshake().err().unwrap());
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
-    );
-}
-
-#[test]
-fn verify_callback_success() {
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("self-signed.badssl.com:443").unwrap();
-    let mut stream = tls_stream::Builder::new()
-        .domain("self-signed.badssl.com")
-        .verify_callback(|validation_result| {
-            assert!(validation_result.result().is_err());
-            Ok(())
-        })
-        .connect(creds, stream)
-        .unwrap();
-    stream
-        .write_all(b"GET / HTTP/1.0\r\nHost: self-signed.badssl.com\r\n\r\n")
-        .unwrap();
-    let mut out = vec![];
-    stream.read_to_end(&mut out).unwrap();
-    assert!(out.starts_with(b"HTTP/1.1 200 OK"));
-    assert!(out.ends_with(b"</html>\n"));
 }
 
 #[test]
@@ -306,38 +178,6 @@ fn verify_callback_error() {
         .domain("google.com")
         .verify_callback(|validation_result| {
             assert!(validation_result.result().is_ok());
-            Err(io::Error::from_raw_os_error(
-                Foundation::CERT_E_UNTRUSTEDROOT,
-            ))
-        })
-        .connect(creds, stream)
-        .err()
-        .unwrap();
-    let err = unwrap_handshake(err);
-    assert_eq!(
-        err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
-    );
-}
-
-#[test]
-fn verify_callback_gives_failed_cert() {
-    let creds = SchannelCred::builder()
-        .acquire(Direction::Outbound)
-        .unwrap();
-    let stream = TcpStream::connect("self-signed.badssl.com:443").unwrap();
-    let err = tls_stream::Builder::new()
-        .domain("self-signed.badssl.com")
-        .verify_callback(|validation_result| {
-            let expected_finger = include_bytes!("../test/self-signed.badssl.com.cer.sha1").to_vec();
-            assert_eq!(
-                validation_result
-                    .failed_certificate()
-                    .unwrap()
-                    .fingerprint(HashAlgorithm::sha1())
-                    .unwrap(),
-                expected_finger
-            );
             Err(io::Error::from_raw_os_error(
                 Foundation::CERT_E_UNTRUSTEDROOT,
             ))
@@ -472,30 +312,6 @@ fn install_certificate() -> io::Result<CertContext> {
             return Err(Error::last_os_error());
         }
 
-        // start creating the certificate
-        let name = "CN=localhost,O=schannel-rs,OU=schannel-rs,G=schannel_rs"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect::<Vec<_>>();
-        let mut cname_buffer: [u16; 257] = mem::zeroed();
-        let mut cname_len = cname_buffer.len() as u32;
-        let res = Cryptography::CertStrToNameW(
-            Cryptography::X509_ASN_ENCODING,
-            name.as_ptr(),
-            Cryptography::CERT_X500_NAME_STR,
-            ptr::null_mut(),
-            cname_buffer.as_mut_ptr() as *mut u8,
-            &mut cname_len,
-            ptr::null_mut(),
-        );
-        if res == 0 {
-            return Err(Error::last_os_error());
-        }
-
-        let subject_issuer = Cryptography::CRYPT_INTEGER_BLOB {
-            cbData: cname_len,
-            pbData: cname_buffer.as_ptr() as *mut u8,
-        };
         let key_provider = Cryptography::CRYPT_KEY_PROV_INFO {
             pwszContainerName: buffer.as_mut_ptr(),
             pwszProvName: ptr::null_mut(),
@@ -505,43 +321,12 @@ fn install_certificate() -> io::Result<CertContext> {
             rgProvParam: ptr::null_mut(),
             dwKeySpec: Cryptography::AT_SIGNATURE,
         };
-        let sig_algorithm = Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
-            pszObjId: Cryptography::szOID_RSA_SHA256RSA as *mut _,
-            Parameters: mem::zeroed(),
-        };
-        let mut expiration_date: Foundation::SYSTEMTIME = mem::zeroed();
-        SystemInformation::GetSystemTime(&mut expiration_date);
-        let mut file_time: Foundation::FILETIME = mem::zeroed();
-        let res = Time::SystemTimeToFileTime(&expiration_date, &mut file_time);
-        if res == 0 {
-            return Err(Error::last_os_error());
-        }
-        let mut timestamp: u64 =
-            file_time.dwLowDateTime as u64 | (file_time.dwHighDateTime as u64) << 32;
-        // one day, timestamp unit is in 100 nanosecond intervals
-        timestamp += (1E9 as u64) / 100 * (60 * 60 * 24);
-        file_time.dwLowDateTime = timestamp as u32;
-        file_time.dwHighDateTime = (timestamp >> 32) as u32;
-        let res = Time::FileTimeToSystemTime(&file_time, &mut expiration_date);
-        if res == 0 {
-            return Err(Error::last_os_error());
-        }
-
-        // create a self signed certificate
-        let cert_context = Cryptography::CertCreateSelfSignCertificate(
-            Cryptography::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default(),
-            &subject_issuer,
-            Cryptography::CERT_CREATE_SELFSIGN_FLAGS::default(),
+        let cert_context = self_signed_cert(
+            "CN=localhost,O=schannel-rs,OU=schannel-rs,G=schannel_rs",
             &key_provider,
-            &sig_algorithm,
-            ptr::null_mut(),
-            &expiration_date,
-            ptr::null_mut(),
-        );
-        if cert_context.is_null() {
-            return Err(Error::last_os_error());
-        }
-        let cert_context = CertContext::from_inner(cert_context);
+            0,
+            1,
+        )?;
         cert_context.set_friendly_name(FRIENDLY_NAME)?;
 
         // install the certificate to the machine's local store
@@ -564,6 +349,353 @@ test suite with SCHANNEL_RS_SKIP_SERVER_TESTS=1.
         local_root_store().add_cert(&cert_context, CertAdd::ReplaceExisting)?;
         Ok(cert_context)
     }
+}
+
+fn self_signed_cert(
+    name: &str,
+    key_provider: &Cryptography::CRYPT_KEY_PROV_INFO,
+    start_days: i64,
+    end_days: i64,
+) -> io::Result<CertContext> {
+    unsafe {
+        let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        let mut cname_buffer = [0u8; 512];
+        let mut cname_len = cname_buffer.len() as u32;
+        let res = Cryptography::CertStrToNameW(
+            Cryptography::X509_ASN_ENCODING,
+            name.as_ptr(),
+            Cryptography::CERT_X500_NAME_STR,
+            ptr::null_mut(),
+            cname_buffer.as_mut_ptr(),
+            &mut cname_len,
+            ptr::null_mut(),
+        );
+        if res == 0 {
+            return Err(Error::last_os_error());
+        }
+
+        let subject_issuer = Cryptography::CRYPT_INTEGER_BLOB {
+            cbData: cname_len,
+            pbData: cname_buffer.as_mut_ptr(),
+        };
+        let sig_algorithm = Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
+            pszObjId: Cryptography::szOID_RSA_SHA256RSA as *mut _,
+            Parameters: mem::zeroed(),
+        };
+        let mut now: Foundation::FILETIME = mem::zeroed();
+        SystemInformation::GetSystemTimeAsFileTime(&mut now);
+        let start = offset_file_time(now, start_days)?;
+        let end = offset_file_time(now, end_days)?;
+
+        // create a self signed certificate
+        let cert_context = Cryptography::CertCreateSelfSignCertificate(
+            Cryptography::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default(),
+            &subject_issuer,
+            Cryptography::CERT_CREATE_SELFSIGN_FLAGS::default(),
+            key_provider,
+            &sig_algorithm,
+            &start,
+            &end,
+            ptr::null_mut(),
+        );
+        if cert_context.is_null() {
+            return Err(Error::last_os_error());
+        }
+        Ok(CertContext::from_inner(cert_context))
+    }
+}
+
+fn offset_file_time(now: Foundation::FILETIME, days: i64) -> io::Result<Foundation::SYSTEMTIME> {
+    // FILETIME counts 100-nanosecond intervals.
+    let timestamp = (i64::from(now.dwLowDateTime) | (i64::from(now.dwHighDateTime) << 32))
+        + days * 24 * 60 * 60 * 10_000_000;
+    let time = Foundation::FILETIME {
+        dwLowDateTime: timestamp as u32,
+        dwHighDateTime: (timestamp >> 32) as u32,
+    };
+    unsafe {
+        let mut system_time = mem::zeroed();
+        if Time::FileTimeToSystemTime(&time, &mut system_time) == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(system_time)
+    }
+}
+
+// Schannel opens the private key by name. Give each test its own temporary
+// current-user container so concurrent tests cannot replace each other's keys.
+struct LoopbackKeyset(Vec<u16>);
+
+impl Drop for LoopbackKeyset {
+    fn drop(&mut self) {
+        unsafe {
+            let mut unused = 0;
+            Cryptography::CryptAcquireContextW(
+                &mut unused,
+                self.0.as_ptr(),
+                ptr::null(),
+                Cryptography::PROV_RSA_FULL,
+                Cryptography::CRYPT_DELETEKEYSET,
+            );
+        }
+    }
+}
+
+struct LoopbackIdentity {
+    cert: CertContext,
+    _keyset: LoopbackKeyset,
+}
+
+impl LoopbackIdentity {
+    const DOMAIN: &'static str = "schannel-rs.test";
+
+    fn new(start_days: i64, end_days: i64) -> Self {
+        static NEXT_KEYSET: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "schannel-rs-loopback-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT_KEYSET.fetch_add(1, Ordering::Relaxed),
+        );
+        let provider = AcquireOptions::new()
+            .container(&name)
+            .new_keyset(true)
+            .acquire(ProviderType::rsa_full())
+            .unwrap();
+        let mut keyset = LoopbackKeyset(name.encode_utf16().chain(Some(0)).collect());
+        let _key = unsafe {
+            let mut handle = 0;
+            let res = Cryptography::CryptGenKey(
+                provider.as_inner(),
+                Cryptography::AT_KEYEXCHANGE,
+                2048 << 16,
+                &mut handle,
+            );
+            assert_ne!(res, 0, "CryptGenKey: {}", Error::last_os_error());
+            CryptKey::from_inner(handle)
+        };
+        let key_provider = Cryptography::CRYPT_KEY_PROV_INFO {
+            pwszContainerName: keyset.0.as_mut_ptr(),
+            pwszProvName: ptr::null_mut(),
+            dwProvType: Cryptography::PROV_RSA_FULL,
+            dwFlags: 0,
+            cProvParam: 0,
+            rgProvParam: ptr::null_mut(),
+            dwKeySpec: Cryptography::AT_KEYEXCHANGE,
+        };
+        let cert = self_signed_cert(
+            &format!("CN={}", Self::DOMAIN),
+            &key_provider,
+            start_days,
+            end_days,
+        )
+        .unwrap();
+        LoopbackIdentity {
+            cert,
+            _keyset: keyset,
+        }
+    }
+
+    fn valid() -> Self {
+        Self::new(-1, 1)
+    }
+
+    fn trust_store(&self) -> CertStore {
+        let mut store = Memory::new().unwrap();
+        store.add_encoded_certificate(self.cert.to_der()).unwrap();
+        store.into_store()
+    }
+
+    fn serve(&self, socket: TcpStream) -> thread::JoinHandle<Result<(), HandshakeError<TcpStream>>> {
+        let creds = loopback_creds()
+            .cert(self.cert.clone())
+            .acquire(Direction::Inbound)
+            .unwrap();
+        thread::spawn(move || {
+            let mut stream = tls_stream::Builder::new().accept(creds, socket)?;
+            stream.write_all(b"ok").map_err(HandshakeError::Failure)?;
+            stream.flush().map_err(HandshakeError::Failure)
+        })
+    }
+
+    fn connect(
+        &self,
+        builder: &mut tls_stream::Builder,
+    ) -> Result<tls_stream::TlsStream<TcpStream>, HandshakeError<TcpStream>> {
+        let (client, server) = loopback_sockets();
+        let creds = loopback_creds().acquire(Direction::Outbound).unwrap();
+        let server = self.serve(server);
+        let result = builder.connect(creds, client);
+        let served = server.join().unwrap();
+        // A client that rejects the certificate may close before the server
+        // finishes the handshake or writes application data.
+        if result.is_ok() {
+            served.unwrap();
+        }
+        result
+    }
+}
+
+fn loopback_creds() -> crate::schannel_cred::Builder {
+    let mut builder = SchannelCred::builder();
+    builder.enabled_protocols(&[Protocol::Tls12]);
+    builder
+}
+
+fn loopback_sockets() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    for socket in [&client, &server] {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+    }
+    (client, server)
+}
+
+fn assert_loopback_data(mut stream: tls_stream::TlsStream<TcpStream>) {
+    let mut data = [0; 2];
+    stream.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"ok");
+}
+
+fn assert_handshake_error(
+    result: Result<tls_stream::TlsStream<TcpStream>, HandshakeError<TcpStream>>,
+    expected: i32,
+) {
+    assert_eq!(
+        unwrap_handshake(result.unwrap_err()).raw_os_error(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn expired_cert() {
+    let identity = LoopbackIdentity::new(-2, -1);
+    assert_handshake_error(
+        identity.connect(
+            tls_stream::Builder::new()
+                .domain(LoopbackIdentity::DOMAIN)
+                .cert_store(identity.trust_store()),
+        ),
+        Foundation::CERT_E_EXPIRED,
+    );
+}
+
+#[test]
+fn self_signed_cert_rejected() {
+    let identity = LoopbackIdentity::valid();
+    assert_handshake_error(
+        identity.connect(tls_stream::Builder::new().domain(LoopbackIdentity::DOMAIN)),
+        Foundation::CERT_E_UNTRUSTEDROOT,
+    );
+}
+
+#[test]
+fn self_signed_cert_manual_trust() {
+    let identity = LoopbackIdentity::valid();
+    let stream = identity
+        .connect(
+            tls_stream::Builder::new()
+                .domain(LoopbackIdentity::DOMAIN)
+                .cert_store(identity.trust_store()),
+        )
+        .unwrap();
+    assert_loopback_data(stream);
+}
+
+#[test]
+fn wrong_host_cert() {
+    let identity = LoopbackIdentity::valid();
+    assert_handshake_error(
+        identity.connect(
+            tls_stream::Builder::new()
+                .domain("wrong-host.test")
+                .cert_store(identity.trust_store()),
+        ),
+        Foundation::CERT_E_CN_NO_MATCH,
+    );
+}
+
+#[test]
+fn wrong_host_cert_ignored() {
+    let identity = LoopbackIdentity::valid();
+    let stream = identity
+        .connect(
+            tls_stream::Builder::new()
+                .domain("wrong-host.test")
+                .cert_store(identity.trust_store())
+                .accept_invalid_hostnames(true),
+        )
+        .unwrap();
+    assert_loopback_data(stream);
+}
+
+#[test]
+fn validation_failure_after_interrupted_handshake() {
+    let identity = LoopbackIdentity::valid();
+    let (client, server) = loopback_sockets();
+    client.set_nonblocking(true).unwrap();
+    let creds = loopback_creds().acquire(Direction::Outbound).unwrap();
+    let handshake = tls_stream::Builder::new()
+        .domain(LoopbackIdentity::DOMAIN)
+        .connect(creds, client);
+    let interrupted = match handshake {
+        Err(HandshakeError::Interrupted(stream)) => stream,
+        other => panic!("expected an interrupted handshake, got {:?}", other),
+    };
+    interrupted.get_ref().set_nonblocking(false).unwrap();
+    let server = identity.serve(server);
+    let handshake = interrupted.handshake();
+    let _ = server.join().unwrap();
+    assert_handshake_error(handshake, Foundation::CERT_E_UNTRUSTEDROOT);
+}
+
+#[test]
+fn verify_callback_success() {
+    let identity = LoopbackIdentity::valid();
+    let stream = identity
+        .connect(
+            tls_stream::Builder::new()
+                .domain(LoopbackIdentity::DOMAIN)
+                .verify_callback(|validation| {
+                    assert_eq!(
+                        validation.result().unwrap_err().raw_os_error(),
+                        Some(Foundation::CERT_E_UNTRUSTEDROOT)
+                    );
+                    Ok(())
+                }),
+        )
+        .unwrap();
+    assert_loopback_data(stream);
+}
+
+#[test]
+fn verify_callback_gives_failed_cert() {
+    let identity = LoopbackIdentity::valid();
+    let expected_cert = identity.cert.to_der().to_vec();
+    let callback_error = Foundation::ERROR_ACCESS_DENIED as i32;
+    assert_handshake_error(
+        identity.connect(
+            tls_stream::Builder::new()
+                .domain(LoopbackIdentity::DOMAIN)
+                .verify_callback(move |validation| {
+                    assert_eq!(
+                        validation.failed_certificate().unwrap().to_der(),
+                        expected_cert.as_slice()
+                    );
+                    Err(io::Error::from_raw_os_error(callback_error))
+                }),
+        ),
+        callback_error,
+    );
 }
 
 fn local_root_store() -> CertStore {

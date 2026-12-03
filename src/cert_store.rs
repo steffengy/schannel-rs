@@ -485,7 +485,7 @@ mod test {
 
     #[test]
     fn create_ctl() {
-        let cert = include_bytes!("../test/self-signed.badssl.com.cer");
+        let cert = include_bytes!("../test/cert.der");
         let mut store = Memory::new().unwrap();
         let cert = store.add_encoded_certificate(cert).unwrap();
 
