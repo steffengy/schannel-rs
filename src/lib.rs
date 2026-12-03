@@ -72,8 +72,13 @@ pub mod tls_stream;
 mod alpn_list;
 #[allow(non_camel_case_types, non_snake_case)]
 #[cfg_attr(not(test), allow(dead_code))]
-mod bindings;
+mod bindings {
+    // Keep windows-bindgen's output unchanged while using the local import macro.
+    use crate as windows_link;
+    include!("bindings.rs");
+}
 mod context_buffer;
+mod link;
 mod security_context;
 
 #[cfg(test)]

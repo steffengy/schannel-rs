@@ -1,12 +1,13 @@
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use windows_bindgen::Bindgen;
 
 #[test]
 fn gen_bindings() {
-    let output = "src/bindings.rs";
-    let existing = fs::read_to_string(output).unwrap();
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/bindings.rs");
+    let existing = fs::read_to_string(&output).unwrap();
 
     Bindgen::new()
         .filters([
@@ -274,14 +275,14 @@ fn gen_bindings() {
             "szOID_SERVER_GATED_CRYPTO",
             "szOID_SGC_NETSCAPE",
         ])
-        .output(output)
+        .output(&output)
         .sys()
         .dead_code()
         .write();
 
     let out = Command::new("rustfmt")
         .arg("--edition=2018")
-        .arg(output)
+        .arg(&output)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -289,7 +290,7 @@ fn gen_bindings() {
     // Check the output is the same as before.
     // Depending on the git configuration the file may have been checked out with `\r\n` newlines or
     // with `\n`. Compare line-by-line to ignore this difference.
-    let mut new = fs::read_to_string(output).unwrap();
+    let mut new = fs::read_to_string(&output).unwrap();
     if existing.contains("\r\n") && !new.contains("\r\n") {
         new = new.replace("\n", "\r\n");
     } else if !existing.contains("\r\n") && new.contains("\r\n") {

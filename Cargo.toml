@@ -9,15 +9,8 @@ repository = "https://github.com/steffengy/schannel-rs"
 readme = "README.md"
 keywords = ["windows", "schannel", "tls", "ssl", "https"]
 edition = "2018"
-rust-version = "1.85"
+rust-version = "1.71.0"
 include = ["/src/", "LICENSE.md", "README.md"]
 
 [package.metadata.docs.rs]
 default-target = "x86_64-pc-windows-msvc"
-
-[dependencies]
-windows-link = "0.101"
-
-[dev-dependencies]
-similar-asserts = "2"
-windows-bindgen = "0.101"

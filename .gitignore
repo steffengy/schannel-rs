@@ -1,4 +1,6 @@
 /target
 /Cargo.lock
+/tests/codegen/target
+/tests/codegen/Cargo.lock
 .idea
 *.iml

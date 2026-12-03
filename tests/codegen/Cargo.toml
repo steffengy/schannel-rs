@@ -1,0 +1,14 @@
+[package]
+name = "schannel-codegen"
+version = "0.0.0"
+edition = "2018"
+rust-version = "1.95"
+publish = false
+
+[[test]]
+name = "codegen"
+path = "codegen.rs"
+
+[dev-dependencies]
+similar-asserts = "2"
+windows-bindgen = "0.101"
