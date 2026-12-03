@@ -6,14 +6,20 @@ use std::io;
 use std::mem;
 use std::ptr;
 
-use windows_sys::Win32::Security::Cryptography;
+use crate::bindings::{
+    szOID_OIWSEC_sha1, CertCreateCTLEntryFromCertificateContextProperties, CertFreeCTLContext,
+    CryptMsgEncodeAndSignCTL, CMSG_ENCODE_HASHED_SUBJECT_IDENTIFIER_FLAG,
+    CMSG_ENCODE_SORTED_CTL_FLAG, CMSG_SIGNED_ENCODE_INFO, CRYPT_INTEGER_BLOB, CTL_CONTEXT,
+    CTL_ENTRY, CTL_ENTRY_FROM_PROP_CHAIN_FLAG, CTL_INFO, CTL_V1, PKCS_7_ASN_ENCODING,
+    X509_ASN_ENCODING,
+};
 
 use crate::cert_context::CertContext;
 use crate::Inner;
 
 /// Wrapped `PCCTL_CONTEXT` which represents a certificate trust list to
 /// Windows.
-pub struct CtlContext(*const Cryptography::CTL_CONTEXT);
+pub struct CtlContext(*const CTL_CONTEXT);
 
 unsafe impl Send for CtlContext {}
 unsafe impl Sync for CtlContext {}
@@ -21,21 +27,21 @@ unsafe impl Sync for CtlContext {}
 impl Drop for CtlContext {
     fn drop(&mut self) {
         unsafe {
-            Cryptography::CertFreeCTLContext(self.0);
+            CertFreeCTLContext(self.0);
         }
     }
 }
 
-impl Inner<*const Cryptography::CTL_CONTEXT> for CtlContext {
-    unsafe fn from_inner(t: *const Cryptography::CTL_CONTEXT) -> CtlContext {
+impl Inner<*const CTL_CONTEXT> for CtlContext {
+    unsafe fn from_inner(t: *const CTL_CONTEXT) -> CtlContext {
         CtlContext(t)
     }
 
-    fn as_inner(&self) -> *const Cryptography::CTL_CONTEXT {
+    fn as_inner(&self) -> *const CTL_CONTEXT {
         self.0
     }
 
-    fn get_mut(&mut self) -> &mut *const Cryptography::CTL_CONTEXT {
+    fn get_mut(&mut self) -> &mut *const CTL_CONTEXT {
         &mut self.0
     }
 }
@@ -79,7 +85,7 @@ impl Builder {
     /// This can later be passed to `Memory::add_encoded_ctl`.
     pub fn encode_and_sign(&self) -> io::Result<Vec<u8>> {
         unsafe {
-            let encoding = Cryptography::X509_ASN_ENCODING | Cryptography::PKCS_7_ASN_ENCODING;
+            let encoding = (X509_ASN_ENCODING | PKCS_7_ASN_ENCODING) as u32;
 
             let mut usages = self
                 .usages
@@ -90,24 +96,24 @@ impl Builder {
             let mut entries = vec![];
             for certificate in &self.certificates {
                 let data = cert_entry(certificate)?;
-                entries.push(*(data.as_ptr() as *const Cryptography::CTL_ENTRY));
+                entries.push(*(data.as_ptr() as *const CTL_ENTRY));
                 entry_data.push(data);
             }
 
-            let mut ctl_info: Cryptography::CTL_INFO = mem::zeroed();
-            ctl_info.dwVersion = Cryptography::CTL_V1;
+            let mut ctl_info: CTL_INFO = mem::zeroed();
+            ctl_info.dwVersion = CTL_V1 as u32;
             ctl_info.SubjectUsage.cUsageIdentifier = usages.len() as u32;
             ctl_info.SubjectUsage.rgpszUsageIdentifier = usages.as_mut_ptr();
-            ctl_info.SubjectAlgorithm.pszObjId = Cryptography::szOID_OIWSEC_sha1 as _;
+            ctl_info.SubjectAlgorithm.pszObjId = szOID_OIWSEC_sha1 as _;
             ctl_info.cCTLEntry = entries.len() as u32;
             ctl_info.rgCTLEntry = entries.as_mut_ptr();
 
-            let mut sign_info: Cryptography::CMSG_SIGNED_ENCODE_INFO = mem::zeroed();
+            let mut sign_info: CMSG_SIGNED_ENCODE_INFO = mem::zeroed();
             sign_info.cbSize = mem::size_of_val(&sign_info) as u32;
             let mut encoded_certs = self
                 .certificates
                 .iter()
-                .map(|c| Cryptography::CRYPT_INTEGER_BLOB {
+                .map(|c| CRYPT_INTEGER_BLOB {
                     cbData: (*c.as_inner()).cbCertEncoded,
                     pbData: (*c.as_inner()).pbCertEncoded,
                 })
@@ -115,15 +121,15 @@ impl Builder {
             sign_info.rgCertEncoded = encoded_certs.as_mut_ptr();
             sign_info.cCertEncoded = encoded_certs.len() as u32;
 
-            let flags = Cryptography::CMSG_ENCODE_SORTED_CTL_FLAG
-                | Cryptography::CMSG_ENCODE_HASHED_SUBJECT_IDENTIFIER_FLAG;
+            let flags =
+                (CMSG_ENCODE_SORTED_CTL_FLAG | CMSG_ENCODE_HASHED_SUBJECT_IDENTIFIER_FLAG) as u32;
 
             let mut size = 0;
 
-            let res = Cryptography::CryptMsgEncodeAndSignCTL(
+            let res = CryptMsgEncodeAndSignCTL(
                 encoding,
-                &ctl_info,
-                &sign_info,
+                &mut ctl_info,
+                &mut sign_info,
                 flags,
                 ptr::null_mut(),
                 &mut size,
@@ -134,10 +140,10 @@ impl Builder {
 
             let mut encoded = vec![0; size as usize];
 
-            let res = Cryptography::CryptMsgEncodeAndSignCTL(
+            let res = CryptMsgEncodeAndSignCTL(
                 encoding,
-                &ctl_info,
-                &sign_info,
+                &mut ctl_info,
+                &mut sign_info,
                 flags,
                 encoded.as_mut_ptr() as *mut u8,
                 &mut size,
@@ -155,11 +161,11 @@ fn cert_entry(cert: &CertContext) -> io::Result<Vec<u8>> {
     unsafe {
         let mut size: u32 = 0;
 
-        let res = Cryptography::CertCreateCTLEntryFromCertificateContextProperties(
+        let res = CertCreateCTLEntryFromCertificateContextProperties(
             cert.as_inner(),
             0,
-            ptr::null(),
-            Cryptography::CTL_ENTRY_FROM_PROP_CHAIN_FLAG,
+            ptr::null_mut(),
+            CTL_ENTRY_FROM_PROP_CHAIN_FLAG as u32,
             ptr::null_mut(),
             ptr::null_mut(),
             &mut size,
@@ -169,13 +175,13 @@ fn cert_entry(cert: &CertContext) -> io::Result<Vec<u8>> {
         }
 
         let mut entry = vec![0u8; size as usize];
-        let res = Cryptography::CertCreateCTLEntryFromCertificateContextProperties(
+        let res = CertCreateCTLEntryFromCertificateContextProperties(
             cert.as_inner(),
             0,
-            ptr::null(),
-            Cryptography::CTL_ENTRY_FROM_PROP_CHAIN_FLAG,
             ptr::null_mut(),
-            entry.as_mut_ptr() as *mut Cryptography::CTL_ENTRY,
+            CTL_ENTRY_FROM_PROP_CHAIN_FLAG as u32,
+            ptr::null_mut(),
+            entry.as_mut_ptr() as *mut CTL_ENTRY,
             &mut size,
         );
         if res == 0 {

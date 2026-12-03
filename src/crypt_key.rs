@@ -1,6 +1,6 @@
 //! CryptoAPI private keys.
 
-use windows_sys::Win32::Security::Cryptography;
+use crate::bindings::CryptDestroyKey;
 
 /// A handle to a key.
 pub struct CryptKey(usize);
@@ -8,7 +8,7 @@ pub struct CryptKey(usize);
 impl Drop for CryptKey {
     fn drop(&mut self) {
         unsafe {
-            Cryptography::CryptDestroyKey(self.0);
+            CryptDestroyKey(self.0);
         }
     }
 }

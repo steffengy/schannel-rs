@@ -3,7 +3,7 @@ use std::mem;
 use std::ptr;
 use std::slice;
 
-use windows_sys::Win32::Security::Authentication::Identity;
+use crate::bindings::{SecApplicationProtocolNegotiationExt_ALPN, SEC_APPLICATION_PROTOCOLS};
 
 // This is manually calculated here rather than using `size_of::<SEC_APPLICATION_PROTOCOL_LIST>()`,
 // as the latter is 2 bytes too large because it accounts for padding at the end of the struct for
@@ -39,11 +39,9 @@ impl AlpnList {
         }
 
         let size = SEC_APPLICATION_PROTOCOL_HEADER_SIZE + alpn_wire_format.len();
-        let layout = alloc::Layout::from_size_align(
-            size,
-            mem::align_of::<Identity::SEC_APPLICATION_PROTOCOLS>(),
-        )
-        .unwrap();
+        let layout =
+            alloc::Layout::from_size_align(size, mem::align_of::<SEC_APPLICATION_PROTOCOLS>())
+                .unwrap();
 
         unsafe {
             // Safety: `layout` is guaranteed to have non-zero size.
@@ -54,12 +52,12 @@ impl AlpnList {
 
             // Safety: `memory` was created from `layout`.
             let buf = slice::from_raw_parts_mut(memory.as_ptr(), layout.size());
-            let protocols = &mut *(buf.as_mut_ptr() as *mut Identity::SEC_APPLICATION_PROTOCOLS);
+            let protocols = &mut *(buf.as_mut_ptr() as *mut SEC_APPLICATION_PROTOCOLS);
             protocols.ProtocolListsSize =
                 (SEC_APPLICATION_PROTOCOL_LIST_HEADER_SIZE + alpn_wire_format.len()) as u32;
 
             let protocol = &mut *protocols.ProtocolLists.as_mut_ptr();
-            protocol.ProtoNegoExt = Identity::SecApplicationProtocolNegotiationExt_ALPN;
+            protocol.ProtoNegoExt = SecApplicationProtocolNegotiationExt_ALPN;
             protocol.ProtocolListSize = alpn_wire_format.len() as u16;
 
             let protocol_list_offset =

@@ -9,9 +9,22 @@ use std::ptr;
 use std::slice;
 use std::sync::Arc;
 
-use windows_sys::Win32::Foundation;
-use windows_sys::Win32::Security::Authentication::Identity;
-use windows_sys::Win32::Security::Cryptography;
+use crate::bindings::{
+    szOID_PKIX_KP_SERVER_AUTH, szOID_SERVER_GATED_CRYPTO, szOID_SGC_NETSCAPE,
+    AcceptSecurityContext, ApplyControlToken, CertGetCertificateChain,
+    CertVerifyCertificateChainPolicy, DecryptMessage, EncryptMessage, FreeContextBuffer,
+    HTTPSPolicyCallbackData, InitializeSecurityContextW, SecApplicationProtocolNegotiationExt_ALPN,
+    SecApplicationProtocolNegotiationStatus_Success, SecPkgContext_StreamSizes, AUTHTYPE_SERVER,
+    CERT_CHAIN_CACHE_END_CERT, CERT_CHAIN_PARA, CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG,
+    CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_SSL,
+    CERT_CHAIN_POLICY_STATUS, CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY,
+    CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, ERROR_SUCCESS, SCHANNEL_SHUTDOWN,
+    SECBUFFER_ALERT, SECBUFFER_APPLICATION_PROTOCOLS, SECBUFFER_DATA, SECBUFFER_EMPTY,
+    SECBUFFER_EXTRA, SECBUFFER_MISSING, SECBUFFER_STREAM_HEADER, SECBUFFER_STREAM_TRAILER,
+    SECBUFFER_TOKEN, SEC_E_CONTEXT_EXPIRED, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK,
+    SEC_I_CONTEXT_EXPIRED, SEC_I_CONTINUE_NEEDED, SEC_I_RENEGOTIATE, SSL_SESSION_RECONNECT,
+    USAGE_MATCH_TYPE_OR,
+};
 
 use crate::alpn_list::AlpnList;
 use crate::cert_chain::{CertChain, CertChainContext};
@@ -213,7 +226,7 @@ enum State {
         validated: bool,
     },
     Streaming {
-        sizes: Identity::SecPkgContext_StreamSizes,
+        sizes: SecPkgContext_StreamSizes,
     },
     Shutdown,
 }
@@ -287,7 +300,7 @@ impl CertValidationResult {
 
     /// Returns the result of the built-in certificate verification process.
     pub fn result(&self) -> io::Result<()> {
-        if self.res as u32 != Foundation::ERROR_SUCCESS {
+        if self.res != ERROR_SUCCESS {
             Err(io::Error::from_raw_os_error(self.res))
         } else {
             Ok(())
@@ -375,8 +388,8 @@ where
     /// Returns the negotiated application protocol for this tls stream, if one exists
     pub fn negotiated_application_protocol(&self) -> io::Result<Option<Vec<u8>>> {
         let client_proto = self.context.application_protocol()?;
-        if client_proto.ProtoNegoStatus != Identity::SecApplicationProtocolNegotiationStatus_Success
-            || client_proto.ProtoNegoExt != Identity::SecApplicationProtocolNegotiationExt_ALPN
+        if client_proto.ProtoNegoStatus != SecApplicationProtocolNegotiationStatus_Success
+            || client_proto.ProtoNegoExt != SecApplicationProtocolNegotiationExt_ALPN
         {
             return Ok(None);
         }
@@ -388,7 +401,7 @@ where
     /// Returns whether or not the session was resumed.
     pub fn session_resumed(&self) -> io::Result<bool> {
         let session_info = self.context.session_info()?;
-        Ok(session_info.dwFlags & Identity::SSL_SESSION_RECONNECT > 0)
+        Ok(session_info.dwFlags & SSL_SESSION_RECONNECT as u32 > 0)
     }
 
     /// Returns a reference to the buffer of pending data.
@@ -410,15 +423,15 @@ where
             } => {}
             _ => {
                 unsafe {
-                    let mut token = Identity::SCHANNEL_SHUTDOWN;
+                    let mut token = SCHANNEL_SHUTDOWN;
                     let ptr = &mut token as *mut _ as *mut u8;
                     let size = mem::size_of_val(&token);
                     let token = slice::from_raw_parts_mut(ptr, size);
-                    let mut buf = [secbuf(Identity::SECBUFFER_TOKEN, Some(token))];
-                    let desc = secbuf_desc(&mut buf);
+                    let mut buf = [secbuf(SECBUFFER_TOKEN, Some(token))];
+                    let mut desc = secbuf_desc(&mut buf);
 
-                    match Identity::ApplyControlToken(self.context.get_mut(), &desc) {
-                        Foundation::SEC_E_OK => {}
+                    match ApplyControlToken(self.context.get_mut(), &mut desc) {
+                        SEC_E_OK => {}
                         err => return Err(io::Error::from_raw_os_error(err)),
                     }
                 }
@@ -440,11 +453,8 @@ where
         unsafe {
             let pos = self.enc_in.position() as usize;
             let mut inbufs = vec![
-                secbuf(
-                    Identity::SECBUFFER_TOKEN,
-                    Some(&mut self.enc_in.get_mut()[..pos]),
-                ),
-                secbuf(Identity::SECBUFFER_EMPTY, None),
+                secbuf(SECBUFFER_TOKEN, Some(&mut self.enc_in.get_mut()[..pos])),
+                secbuf(SECBUFFER_EMPTY, None),
             ];
             // Make sure `AlpnList` is kept alive for the duration of this function.
             let mut alpns = self
@@ -453,16 +463,16 @@ where
                 .map(|alpn| AlpnList::new(alpn));
             if let Some(ref mut alpns) = alpns {
                 inbufs.push(secbuf(
-                    Identity::SECBUFFER_APPLICATION_PROTOCOLS,
+                    SECBUFFER_APPLICATION_PROTOCOLS,
                     Some(&mut alpns[..]),
                 ));
             };
-            let inbuf_desc = secbuf_desc(&mut inbufs[..]);
+            let mut inbuf_desc = secbuf_desc(&mut inbufs[..]);
 
             let mut outbufs = [
-                secbuf(Identity::SECBUFFER_TOKEN, None),
-                secbuf(Identity::SECBUFFER_ALERT, None),
-                secbuf(Identity::SECBUFFER_EMPTY, None),
+                secbuf(SECBUFFER_TOKEN, None),
+                secbuf(SECBUFFER_ALERT, None),
+                secbuf(SECBUFFER_EMPTY, None),
             ];
             let mut outbuf_desc = secbuf_desc(&mut outbufs);
 
@@ -474,10 +484,10 @@ where
                 } else {
                     self.context.get_mut()
                 };
-                Identity::AcceptSecurityContext(
-                    &self.cred.as_inner(),
+                AcceptSecurityContext(
+                    &mut self.cred.as_inner(),
                     ptr,
-                    &inbuf_desc,
+                    &mut inbuf_desc,
                     ACCEPT_REQUESTS,
                     0,
                     self.context.get_mut(),
@@ -491,14 +501,14 @@ where
                     _ => ptr::null_mut(),
                 };
 
-                Identity::InitializeSecurityContextW(
-                    &self.cred.as_inner(),
+                InitializeSecurityContextW(
+                    &mut self.cred.as_inner(),
                     self.context.get_mut(),
                     domain,
                     INIT_REQUESTS,
                     0,
                     0,
-                    &inbuf_desc,
+                    &mut inbuf_desc,
                     0,
                     ptr::null_mut(),
                     &mut outbuf_desc,
@@ -509,13 +519,13 @@ where
 
             for buf in &outbufs[1..] {
                 if !buf.pvBuffer.is_null() {
-                    Identity::FreeContextBuffer(buf.pvBuffer);
+                    FreeContextBuffer(buf.pvBuffer);
                 }
             }
 
             match status {
-                Foundation::SEC_E_OK => {
-                    let nread = if inbufs[1].BufferType == Identity::SECBUFFER_EXTRA {
+                SEC_E_OK => {
+                    let nread = if inbufs[1].BufferType == SECBUFFER_EXTRA as u32 {
                         self.enc_in.position() as usize - inbufs[1].cbBuffer as usize
                     } else {
                         self.enc_in.position() as usize
@@ -538,7 +548,7 @@ where
                         *more_calls = false;
                     }
                 }
-                Foundation::SEC_I_CONTINUE_NEEDED => {
+                SEC_I_CONTINUE_NEEDED => {
                     // Windows apparently doesn't like AcceptSecurityContext
                     // being called as if it were the second time unless the
                     // first call to AcceptSecurityContext succeeded with
@@ -553,7 +563,7 @@ where
                     // once we've actually successfully received the full
                     // "token" from the client.
                     self.accept_first = false;
-                    let nread = if inbufs[1].BufferType == Identity::SECBUFFER_EXTRA {
+                    let nread = if inbufs[1].BufferType == SECBUFFER_EXTRA as u32 {
                         self.enc_in.position() as usize - inbufs[1].cbBuffer as usize
                     } else {
                         self.enc_in.position() as usize
@@ -564,8 +574,8 @@ where
                     self.needs_read = (self.enc_in.position() == 0) as usize;
                     self.out_buf.get_mut().extend_from_slice(&to_write);
                 }
-                Foundation::SEC_E_INCOMPLETE_MESSAGE => {
-                    self.needs_read = if inbufs[1].BufferType == Identity::SECBUFFER_MISSING {
+                SEC_E_INCOMPLETE_MESSAGE => {
+                    self.needs_read = if inbufs[1].BufferType == SECBUFFER_MISSING as u32 {
                         inbufs[1].cbBuffer as usize
                     } else {
                         1
@@ -577,7 +587,7 @@ where
         }
     }
 
-    fn initialize(&mut self) -> io::Result<Option<Identity::SecPkgContext_StreamSizes>> {
+    fn initialize(&mut self) -> io::Result<Option<SecPkgContext_StreamSizes>> {
         loop {
             match self.state {
                 State::Initializing {
@@ -675,37 +685,37 @@ where
                 (None, &None) => ptr::null_mut(),
             };
 
-            let flags = Cryptography::CERT_CHAIN_CACHE_END_CERT
-                | Cryptography::CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
-                | Cryptography::CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
+            let flags = CERT_CHAIN_CACHE_END_CERT as u32
+                | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
+                | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT as u32;
 
-            let mut para: Cryptography::CERT_CHAIN_PARA = mem::zeroed();
+            let mut para: CERT_CHAIN_PARA = mem::zeroed();
             para.cbSize = mem::size_of_val(&para) as u32;
-            para.RequestedUsage.dwType = Cryptography::USAGE_MATCH_TYPE_OR;
+            para.RequestedUsage.dwType = USAGE_MATCH_TYPE_OR as u32;
 
             let mut identifiers = [
-                Cryptography::szOID_PKIX_KP_SERVER_AUTH as _,
-                Cryptography::szOID_SERVER_GATED_CRYPTO as _,
-                Cryptography::szOID_SGC_NETSCAPE as _,
+                szOID_PKIX_KP_SERVER_AUTH as _,
+                szOID_SERVER_GATED_CRYPTO as _,
+                szOID_SGC_NETSCAPE as _,
             ];
             para.RequestedUsage.Usage.cUsageIdentifier = identifiers.len() as u32;
             para.RequestedUsage.Usage.rgpszUsageIdentifier = identifiers.as_mut_ptr();
 
             let mut cert_chain = mem::zeroed();
 
-            let res = Cryptography::CertGetCertificateChain(
+            let res = CertGetCertificateChain(
                 ptr::null_mut(),
                 cert_context.as_inner(),
                 ptr::null_mut(),
                 cert_store,
-                &para,
+                &mut para,
                 flags,
                 ptr::null_mut(),
                 &mut cert_chain,
             );
 
             if res != 0 {
-                CertChainContext(cert_chain)
+                CertChainContext(cert_chain as *mut _)
             } else {
                 return Err(io::Error::last_os_error());
             }
@@ -713,7 +723,7 @@ where
 
         unsafe {
             // check if we trust the root-CA explicitly
-            let mut para_flags = Cryptography::CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS;
+            let mut para_flags = CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS as u32;
             if let Some(ref mut store) = self.cert_store {
                 if let Some(chain) = cert_chain.final_chain() {
                     // check if any cert of the chain is in the passed store (and therefore trusted)
@@ -721,14 +731,14 @@ where
                         .certificates()
                         .any(|cert| store.certs().any(|root_cert| root_cert == cert))
                     {
-                        para_flags |= Cryptography::CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG;
+                        para_flags |= CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG as u32;
                     }
                 }
             }
 
-            let mut extra_para: Cryptography::HTTPSPolicyCallbackData = mem::zeroed();
+            let mut extra_para: HTTPSPolicyCallbackData = mem::zeroed();
             extra_para.Anonymous.cbSize = mem::size_of_val(&extra_para) as u32;
-            extra_para.dwAuthType = Cryptography::AUTHTYPE_SERVER;
+            extra_para.dwAuthType = AUTHTYPE_SERVER as u32;
             match self.domain {
                 Some(ref mut domain) if !self.accept_invalid_hostnames => {
                     extra_para.pwszServerName = domain.as_mut_ptr();
@@ -736,26 +746,26 @@ where
                 _ => {}
             }
 
-            let mut para: Cryptography::CERT_CHAIN_POLICY_PARA = mem::zeroed();
+            let mut para: CERT_CHAIN_POLICY_PARA = mem::zeroed();
             para.cbSize = mem::size_of_val(&para) as u32;
             para.dwFlags = para_flags;
             para.pvExtraPolicyPara = &mut extra_para as *mut _ as *mut _;
 
-            let mut status: Cryptography::CERT_CHAIN_POLICY_STATUS = mem::zeroed();
+            let mut status: CERT_CHAIN_POLICY_STATUS = mem::zeroed();
             status.cbSize = mem::size_of_val(&status) as u32;
 
-            let verify_chain_policy_structure = Cryptography::CERT_CHAIN_POLICY_SSL;
-            let res = Cryptography::CertVerifyCertificateChainPolicy(
+            let verify_chain_policy_structure = CERT_CHAIN_POLICY_SSL;
+            let res = CertVerifyCertificateChainPolicy(
                 verify_chain_policy_structure,
                 cert_chain.0,
-                &para,
+                &mut para,
                 &mut status,
             );
             if res == 0 {
                 return Err(io::Error::last_os_error());
             }
 
-            let mut verify_result = if status.dwError != Foundation::ERROR_SUCCESS {
+            let mut verify_result = if status.dwError != ERROR_SUCCESS as u32 {
                 Err(io::Error::from_raw_os_error(status.dwError as i32))
             } else {
                 Ok(())
@@ -830,18 +840,15 @@ where
         unsafe {
             let position = self.enc_in.position() as usize;
             let mut bufs = [
-                secbuf(
-                    Identity::SECBUFFER_DATA,
-                    Some(&mut self.enc_in.get_mut()[..position]),
-                ),
-                secbuf(Identity::SECBUFFER_EMPTY, None),
-                secbuf(Identity::SECBUFFER_EMPTY, None),
-                secbuf(Identity::SECBUFFER_EMPTY, None),
+                secbuf(SECBUFFER_DATA, Some(&mut self.enc_in.get_mut()[..position])),
+                secbuf(SECBUFFER_EMPTY, None),
+                secbuf(SECBUFFER_EMPTY, None),
+                secbuf(SECBUFFER_EMPTY, None),
             ];
-            let bufdesc = secbuf_desc(&mut bufs);
+            let mut bufdesc = secbuf_desc(&mut bufs);
 
-            match Identity::DecryptMessage(self.context.get_mut(), &bufdesc, 0, ptr::null_mut()) {
-                Foundation::SEC_E_OK => {
+            match DecryptMessage(self.context.get_mut(), &mut bufdesc, 0, ptr::null_mut()) {
+                SEC_E_OK => {
                     let start = bufs[1].pvBuffer as usize - self.enc_in.get_ref().as_ptr() as usize;
                     let end = start + bufs[1].cbBuffer as usize;
                     let dec_in_read_pos = self.dec_in.position() as usize;
@@ -851,7 +858,7 @@ where
                         .extend_from_slice(&self.enc_in.get_ref()[start..end]);
                     self.dec_in.set_position(0);
 
-                    let nread = if bufs[3].BufferType == Identity::SECBUFFER_EXTRA {
+                    let nread = if bufs[3].BufferType == SECBUFFER_EXTRA as u32 {
                         self.enc_in.position() as usize - bufs[3].cbBuffer as usize
                     } else {
                         self.enc_in.position() as usize
@@ -860,16 +867,16 @@ where
                     self.needs_read = (self.enc_in.position() == 0) as usize;
                     Ok(false)
                 }
-                Foundation::SEC_E_INCOMPLETE_MESSAGE => {
-                    self.needs_read = if bufs[1].BufferType == Identity::SECBUFFER_MISSING {
+                SEC_E_INCOMPLETE_MESSAGE => {
+                    self.needs_read = if bufs[1].BufferType == SECBUFFER_MISSING as u32 {
                         bufs[1].cbBuffer as usize
                     } else {
                         1
                     };
                     Ok(false)
                 }
-                Foundation::SEC_I_CONTEXT_EXPIRED => Ok(true),
-                Foundation::SEC_I_RENEGOTIATE => {
+                SEC_I_CONTEXT_EXPIRED => Ok(true),
+                SEC_I_RENEGOTIATE => {
                     self.state = State::Initializing {
                         needs_flush: false,
                         more_calls: true,
@@ -883,7 +890,7 @@ where
                         self.is_renegotiating = true;
                     }
 
-                    let nread = if bufs[3].BufferType == Identity::SECBUFFER_EXTRA {
+                    let nread = if bufs[3].BufferType == SECBUFFER_EXTRA as u32 {
                         self.enc_in.position() as usize - bufs[3].cbBuffer as usize
                     } else {
                         self.enc_in.position() as usize
@@ -897,11 +904,7 @@ where
         }
     }
 
-    fn encrypt(
-        &mut self,
-        buf: &[u8],
-        sizes: &Identity::SecPkgContext_StreamSizes,
-    ) -> io::Result<()> {
+    fn encrypt(&mut self, buf: &[u8], sizes: &SecPkgContext_StreamSizes) -> io::Result<()> {
         assert!(buf.len() <= sizes.cbMaximumMessage as usize);
         debug_assert!(!self.is_renegotiating);
 
@@ -919,25 +922,19 @@ where
                 let out_buf = self.out_buf.get_mut();
                 let size = sizes.cbHeader as usize;
 
-                let header = secbuf(
-                    Identity::SECBUFFER_STREAM_HEADER,
-                    Some(&mut out_buf[..size]),
-                );
-                let data = secbuf(
-                    Identity::SECBUFFER_DATA,
-                    Some(&mut out_buf[size..size + buf.len()]),
-                );
+                let header = secbuf(SECBUFFER_STREAM_HEADER, Some(&mut out_buf[..size]));
+                let data = secbuf(SECBUFFER_DATA, Some(&mut out_buf[size..size + buf.len()]));
                 let trailer = secbuf(
-                    Identity::SECBUFFER_STREAM_TRAILER,
+                    SECBUFFER_STREAM_TRAILER,
                     Some(&mut out_buf[size + buf.len()..]),
                 );
-                let empty = secbuf(Identity::SECBUFFER_EMPTY, None);
+                let empty = secbuf(SECBUFFER_EMPTY, None);
                 [header, data, trailer, empty]
             };
-            let bufdesc = secbuf_desc(&mut bufs);
+            let mut bufdesc = secbuf_desc(&mut bufs);
 
-            match Identity::EncryptMessage(self.context.get_mut(), 0, &bufdesc, 0) {
-                Foundation::SEC_E_OK => {
+            match EncryptMessage(self.context.get_mut(), 0, &mut bufdesc, 0) {
+                SEC_E_OK => {
                     let len = bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer;
                     self.out_buf.get_mut().truncate(len as usize);
                     self.out_buf.set_position(0);
@@ -987,11 +984,7 @@ where
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let sizes = match self.initialize()? {
             Some(sizes) => sizes,
-            None => {
-                return Err(io::Error::from_raw_os_error(
-                    Foundation::SEC_E_CONTEXT_EXPIRED as i32,
-                ))
-            }
+            None => return Err(io::Error::from_raw_os_error(SEC_E_CONTEXT_EXPIRED as i32)),
         };
 
         // if we have pending output data, it must have been because a previous

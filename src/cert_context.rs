@@ -7,8 +7,22 @@ use std::os::windows::prelude::*;
 use std::ptr;
 use std::slice;
 
-use windows_sys::Win32::Foundation;
-use windows_sys::Win32::Security::Cryptography;
+use crate::bindings::{
+    CertCreateCertificateContext, CertDeleteCertificateFromStore, CertDuplicateCertificateContext,
+    CertDuplicateStore, CertFreeCertificateContext, CertGetCertificateContextProperty,
+    CertGetEnhancedKeyUsage, CertSetCertificateContextProperty, CertVerifyTimeValidity,
+    CryptAcquireCertificatePrivateKey, CryptBinaryToStringA, CryptEncodeObjectEx,
+    CryptHashCertificate, CryptStringToBinaryA, ALG_CLASS_HASH, ALG_SID_MD5, ALG_SID_SHA1,
+    ALG_SID_SHA_256, ALG_SID_SHA_384, ALG_SID_SHA_512, ALG_TYPE_ANY, AT_KEYEXCHANGE, AT_SIGNATURE,
+    BOOL, CERT_CONTEXT, CERT_DESCRIPTION_PROP_ID, CERT_FRIENDLY_NAME_PROP_ID,
+    CERT_INFO_SUBJECT_PUBLIC_KEY_INFO_FLAG, CERT_KEY_PROV_INFO_PROP_ID, CERT_NCRYPT_KEY_SPEC,
+    CERT_PUBLIC_KEY_INFO, CERT_SET_KEY_PROV_HANDLE_PROP_ID, CERT_SIGNATURE_HASH_PROP_ID,
+    CERT_SIGN_HASH_CNG_ALG_PROP_ID, CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG,
+    CRYPT_ACQUIRE_COMPARE_KEY_FLAG, CRYPT_ACQUIRE_SILENT_FLAG, CRYPT_E_NOT_FOUND,
+    CRYPT_INTEGER_BLOB, CRYPT_KEY_PROV_INFO, CRYPT_MACHINE_KEYSET, CRYPT_SILENT,
+    CRYPT_STRING_BASE64HEADER, CTL_USAGE, HCRYPTPROV_LEGACY, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE,
+    PKCS_7_ASN_ENCODING, S_OK, X509_ASN_ENCODING,
+};
 
 use crate::cert_store::CertStore;
 use crate::crypt_prov::{CryptProv, ProviderType};
@@ -22,50 +36,29 @@ pub struct HashAlgorithm(u32, usize);
 #[allow(missing_docs)]
 impl HashAlgorithm {
     pub fn md5() -> HashAlgorithm {
-        HashAlgorithm(
-            Cryptography::ALG_CLASS_HASH | Cryptography::ALG_TYPE_ANY | Cryptography::ALG_SID_MD5,
-            16,
-        )
+        HashAlgorithm((ALG_CLASS_HASH | ALG_TYPE_ANY | ALG_SID_MD5) as u32, 16)
     }
 
     pub fn sha1() -> HashAlgorithm {
-        HashAlgorithm(
-            Cryptography::ALG_CLASS_HASH | Cryptography::ALG_TYPE_ANY | Cryptography::ALG_SID_SHA1,
-            20,
-        )
+        HashAlgorithm((ALG_CLASS_HASH | ALG_TYPE_ANY | ALG_SID_SHA1) as u32, 20)
     }
 
     pub fn sha256() -> HashAlgorithm {
-        HashAlgorithm(
-            Cryptography::ALG_CLASS_HASH
-                | Cryptography::ALG_TYPE_ANY
-                | Cryptography::ALG_SID_SHA_256,
-            32,
-        )
+        HashAlgorithm((ALG_CLASS_HASH | ALG_TYPE_ANY | ALG_SID_SHA_256) as u32, 32)
     }
 
     pub fn sha384() -> HashAlgorithm {
-        HashAlgorithm(
-            Cryptography::ALG_CLASS_HASH
-                | Cryptography::ALG_TYPE_ANY
-                | Cryptography::ALG_SID_SHA_384,
-            48,
-        )
+        HashAlgorithm((ALG_CLASS_HASH | ALG_TYPE_ANY | ALG_SID_SHA_384) as u32, 48)
     }
 
     pub fn sha512() -> HashAlgorithm {
-        HashAlgorithm(
-            Cryptography::ALG_CLASS_HASH
-                | Cryptography::ALG_TYPE_ANY
-                | Cryptography::ALG_SID_SHA_512,
-            64,
-        )
+        HashAlgorithm((ALG_CLASS_HASH | ALG_TYPE_ANY | ALG_SID_SHA_512) as u32, 64)
     }
 }
 
 /// Wrapper of a winapi certificate, or a `PCCERT_CONTEXT`.
 #[derive(Debug)]
-pub struct CertContext(*const Cryptography::CERT_CONTEXT);
+pub struct CertContext(*const CERT_CONTEXT);
 
 unsafe impl Sync for CertContext {}
 unsafe impl Send for CertContext {}
@@ -73,25 +66,25 @@ unsafe impl Send for CertContext {}
 impl Drop for CertContext {
     fn drop(&mut self) {
         unsafe {
-            Cryptography::CertFreeCertificateContext(self.0);
+            CertFreeCertificateContext(self.0);
         }
     }
 }
 
 impl Clone for CertContext {
     fn clone(&self) -> CertContext {
-        unsafe { CertContext(Cryptography::CertDuplicateCertificateContext(self.0)) }
+        unsafe { CertContext(CertDuplicateCertificateContext(self.0)) }
     }
 }
 
-inner!(CertContext, *const Cryptography::CERT_CONTEXT);
+inner!(CertContext, *const CERT_CONTEXT);
 
 impl CertContext {
     /// Decodes a DER-formatted X509 certificate.
     pub fn new(data: &[u8]) -> io::Result<CertContext> {
         let ret = unsafe {
-            Cryptography::CertCreateCertificateContext(
-                Cryptography::X509_ASN_ENCODING | Cryptography::PKCS_7_ASN_ENCODING,
+            CertCreateCertificateContext(
+                (X509_ASN_ENCODING | PKCS_7_ASN_ENCODING) as u32,
                 data.as_ptr(),
                 data.len() as u32,
             )
@@ -112,12 +105,11 @@ impl CertContext {
     pub fn subject_public_key_info_der(&self) -> io::Result<Vec<u8>> {
         unsafe {
             let mut len: u32 = 0;
-            let ok = Cryptography::CryptEncodeObjectEx(
-                Cryptography::X509_ASN_ENCODING,
-                Cryptography::CERT_INFO_SUBJECT_PUBLIC_KEY_INFO_FLAG as *const u8,
-                &(*(*self.0).pCertInfo).SubjectPublicKeyInfo
-                    as *const Cryptography::CERT_PUBLIC_KEY_INFO as _,
-                Cryptography::CRYPT_ENCODE_OBJECT_FLAGS::default(),
+            let ok = CryptEncodeObjectEx(
+                X509_ASN_ENCODING as u32,
+                CERT_INFO_SUBJECT_PUBLIC_KEY_INFO_FLAG as *const u8,
+                &(*(*self.0).pCertInfo).SubjectPublicKeyInfo as *const CERT_PUBLIC_KEY_INFO as _,
+                0,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 &mut len,
@@ -127,12 +119,12 @@ impl CertContext {
             }
             if len > 0 {
                 let mut buf = vec![0; len as usize];
-                let ok = Cryptography::CryptEncodeObjectEx(
-                    Cryptography::X509_ASN_ENCODING,
-                    Cryptography::CERT_INFO_SUBJECT_PUBLIC_KEY_INFO_FLAG as *const u32 as *const _,
-                    &(*(*self.0).pCertInfo).SubjectPublicKeyInfo
-                        as *const Cryptography::CERT_PUBLIC_KEY_INFO as _,
-                    Cryptography::CRYPT_ENCODE_OBJECT_FLAGS::default(),
+                let ok = CryptEncodeObjectEx(
+                    X509_ASN_ENCODING as u32,
+                    CERT_INFO_SUBJECT_PUBLIC_KEY_INFO_FLAG as *const u32 as *const _,
+                    &(*(*self.0).pCertInfo).SubjectPublicKeyInfo as *const CERT_PUBLIC_KEY_INFO
+                        as _,
+                    0,
                     ptr::null_mut(),
                     buf.as_mut_ptr() as _,
                     &mut len,
@@ -152,10 +144,10 @@ impl CertContext {
             assert!(pem.len() <= u32::max_value() as usize);
 
             let mut len = 0;
-            let ok = Cryptography::CryptStringToBinaryA(
+            let ok = CryptStringToBinaryA(
                 pem.as_ptr(),
                 pem.len() as u32,
-                Cryptography::CRYPT_STRING_BASE64HEADER,
+                CRYPT_STRING_BASE64HEADER as u32,
                 ptr::null_mut(),
                 &mut len,
                 ptr::null_mut(),
@@ -166,10 +158,10 @@ impl CertContext {
             }
 
             let mut buf = vec![0; len as usize];
-            let ok = Cryptography::CryptStringToBinaryA(
+            let ok = CryptStringToBinaryA(
                 pem.as_ptr(),
                 pem.len() as u32,
-                Cryptography::CRYPT_STRING_BASE64HEADER,
+                CRYPT_STRING_BASE64HEADER as u32,
                 buf.as_mut_ptr(),
                 &mut len,
                 ptr::null_mut(),
@@ -187,10 +179,10 @@ impl CertContext {
     pub fn to_pem(&self) -> io::Result<String> {
         unsafe {
             let mut len = 0;
-            let ok = Cryptography::CryptBinaryToStringA(
+            let ok = CryptBinaryToStringA(
                 (*self.0).pbCertEncoded,
                 (*self.0).cbCertEncoded,
-                Cryptography::CRYPT_STRING_BASE64HEADER,
+                CRYPT_STRING_BASE64HEADER as u32,
                 ptr::null_mut(),
                 &mut len,
             );
@@ -199,10 +191,10 @@ impl CertContext {
             }
 
             let mut buf = vec![0; len as usize];
-            let ok = Cryptography::CryptBinaryToStringA(
+            let ok = CryptBinaryToStringA(
                 (*self.0).pbCertEncoded,
                 (*self.0).cbCertEncoded,
-                Cryptography::CRYPT_STRING_BASE64HEADER,
+                CRYPT_STRING_BASE64HEADER as u32,
                 buf.as_mut_ptr(),
                 &mut len,
             );
@@ -222,8 +214,8 @@ impl CertContext {
             let mut buf = vec![0u8; alg.1];
             let mut len = buf.len() as u32;
 
-            let ret = Cryptography::CryptHashCertificate(
-                Cryptography::HCRYPTPROV_LEGACY::default(),
+            let ret = CryptHashCertificate(
+                HCRYPTPROV_LEGACY::default(),
                 alg.0,
                 0,
                 (*self.0).pbCertEncoded,
@@ -262,36 +254,35 @@ impl CertContext {
     /// * `RSA/SHA256`
     /// * `ECDSA/SHA256`
     pub fn sign_hash_algorithms(&self) -> io::Result<String> {
-        self.get_string(Cryptography::CERT_SIGN_HASH_CNG_ALG_PROP_ID)
+        self.get_string(CERT_SIGN_HASH_CNG_ALG_PROP_ID as u32)
     }
 
     /// Returns the signature hash.
     pub fn signature_hash(&self) -> io::Result<Vec<u8>> {
-        self.get_bytes(Cryptography::CERT_SIGNATURE_HASH_PROP_ID)
+        self.get_bytes(CERT_SIGNATURE_HASH_PROP_ID as u32)
     }
 
     /// Returns the property displayed by the certificate UI. This property
     /// allows the user to describe the certificate's use.
     pub fn description(&self) -> io::Result<Vec<u8>> {
-        self.get_bytes(Cryptography::CERT_DESCRIPTION_PROP_ID)
+        self.get_bytes(CERT_DESCRIPTION_PROP_ID as u32)
     }
 
     /// Returns a string that contains the display name for the certificate.
     pub fn friendly_name(&self) -> io::Result<String> {
-        self.get_string(Cryptography::CERT_FRIENDLY_NAME_PROP_ID)
+        self.get_string(CERT_FRIENDLY_NAME_PROP_ID as u32)
     }
 
     /// Configures the string that contains the display name for this
     /// certificate.
     pub fn set_friendly_name(&self, name: &str) -> io::Result<()> {
-        self.set_string(Cryptography::CERT_FRIENDLY_NAME_PROP_ID, name)
+        self.set_string(CERT_FRIENDLY_NAME_PROP_ID as u32, name)
     }
 
     /// Verifies the time validity of this certificate relative to the system's
     /// current time.
     pub fn is_time_valid(&self) -> io::Result<bool> {
-        let ret =
-            unsafe { Cryptography::CertVerifyTimeValidity(ptr::null_mut(), (*self.0).pCertInfo) };
+        let ret = unsafe { CertVerifyTimeValidity(ptr::null_mut(), (*self.0).pCertInfo) };
         Ok(ret == 0)
     }
 
@@ -306,7 +297,7 @@ impl CertContext {
     /// Deletes this certificate from its certificate store.
     pub fn delete(self) -> io::Result<()> {
         unsafe {
-            let ret = Cryptography::CertDeleteCertificateFromStore(self.0);
+            let ret = CertDeleteCertificateFromStore(self.0);
             mem::forget(self);
             if ret != 0 {
                 Ok(())
@@ -332,18 +323,16 @@ impl CertContext {
     pub fn valid_uses(&self) -> io::Result<ValidUses> {
         unsafe {
             let mut buf_len = 0;
-            let ok =
-                Cryptography::CertGetEnhancedKeyUsage(self.0, 0, ptr::null_mut(), &mut buf_len);
+            let ok = CertGetEnhancedKeyUsage(self.0, 0, ptr::null_mut(), &mut buf_len);
 
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
 
             let mut buf = vec![0u8; buf_len as usize];
-            let cert_enhkey_usage = buf.as_mut_ptr() as *mut Cryptography::CTL_USAGE;
+            let cert_enhkey_usage = buf.as_mut_ptr() as *mut CTL_USAGE;
 
-            let ok =
-                Cryptography::CertGetEnhancedKeyUsage(self.0, 0, cert_enhkey_usage, &mut buf_len);
+            let ok = CertGetEnhancedKeyUsage(self.0, 0, cert_enhkey_usage, &mut buf_len);
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -352,8 +341,8 @@ impl CertContext {
             if use_cnt == 0 {
                 let last_error = io::Error::last_os_error();
                 match last_error.raw_os_error() {
-                    Some(Foundation::CRYPT_E_NOT_FOUND) => return Ok(ValidUses::All),
-                    Some(Foundation::S_OK) => (),
+                    Some(CRYPT_E_NOT_FOUND) => return Ok(ValidUses::All),
+                    Some(S_OK) => (),
                     _ => return Err(last_error),
                 };
             }
@@ -379,9 +368,7 @@ impl CertContext {
             if chain.is_null() {
                 None
             } else {
-                Some(CertStore::from_inner(Cryptography::CertDuplicateStore(
-                    chain,
-                )))
+                Some(CertStore::from_inner(CertDuplicateStore(chain)))
             }
         }
     }
@@ -396,18 +383,13 @@ impl CertContext {
     fn get_bytes(&self, prop: u32) -> io::Result<Vec<u8>> {
         unsafe {
             let mut len = 0;
-            let ret = Cryptography::CertGetCertificateContextProperty(
-                self.0,
-                prop,
-                ptr::null_mut(),
-                &mut len,
-            );
+            let ret = CertGetCertificateContextProperty(self.0, prop, ptr::null_mut(), &mut len);
             if ret == 0 {
                 return Err(io::Error::last_os_error());
             }
 
             let mut buf = vec![0u8; len as usize];
-            let ret = Cryptography::CertGetCertificateContextProperty(
+            let ret = CertGetCertificateContextProperty(
                 self.0,
                 prop,
                 buf.as_mut_ptr() as *mut c_void,
@@ -423,12 +405,7 @@ impl CertContext {
     fn get_string(&self, prop: u32) -> io::Result<String> {
         unsafe {
             let mut len = 0;
-            let ret = Cryptography::CertGetCertificateContextProperty(
-                self.0,
-                prop,
-                ptr::null_mut(),
-                &mut len,
-            );
+            let ret = CertGetCertificateContextProperty(self.0, prop, ptr::null_mut(), &mut len);
             if ret == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -437,7 +414,7 @@ impl CertContext {
             // u16 pairs which are 2 bytes each.
             let amt = (len / 2) as usize;
             let mut buf = vec![0u16; amt];
-            let ret = Cryptography::CertGetCertificateContextProperty(
+            let ret = CertGetCertificateContextProperty(
                 self.0,
                 prop,
                 buf.as_mut_ptr() as *mut c_void,
@@ -455,16 +432,12 @@ impl CertContext {
     fn set_string(&self, prop: u32, s: &str) -> io::Result<()> {
         unsafe {
             let data = s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-            let data = Cryptography::CRYPT_INTEGER_BLOB {
+            let data = CRYPT_INTEGER_BLOB {
                 cbData: (data.len() * 2) as u32,
                 pbData: data.as_ptr() as *mut _,
             };
-            let ret = Cryptography::CertSetCertificateContextProperty(
-                self.0,
-                prop,
-                0,
-                &data as *const _ as *const _,
-            );
+            let ret =
+                CertSetCertificateContextProperty(self.0, prop, 0, &data as *const _ as *const _);
             if ret == 0 {
                 Err(io::Error::last_os_error())
             } else {
@@ -490,13 +463,13 @@ impl<'a> AcquirePrivateKeyOptions<'a> {
     /// If set, the certificate's public key will be compared with the private key to ensure a
     /// match.
     pub fn compare_key(&mut self, compare_key: bool) -> &mut AcquirePrivateKeyOptions<'a> {
-        self.flag(Cryptography::CRYPT_ACQUIRE_COMPARE_KEY_FLAG, compare_key)
+        self.flag(CRYPT_ACQUIRE_COMPARE_KEY_FLAG as u32, compare_key)
     }
 
     /// If set, the lookup will not display any user interface, even if that causes the lookup to
     /// fail.
     pub fn silent(&mut self, silent: bool) -> &mut AcquirePrivateKeyOptions<'a> {
-        self.flag(Cryptography::CRYPT_ACQUIRE_SILENT_FLAG, silent)
+        self.flag(CRYPT_ACQUIRE_SILENT_FLAG as u32, silent)
     }
 
     fn flag(&mut self, flag: u32, set: bool) -> &mut AcquirePrivateKeyOptions<'a> {
@@ -511,11 +484,11 @@ impl<'a> AcquirePrivateKeyOptions<'a> {
     /// Acquires the private key handle.
     pub fn acquire(&self) -> io::Result<PrivateKey> {
         unsafe {
-            let flags = self.flags | Cryptography::CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG;
-            let mut handle = Cryptography::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default();
-            let mut spec = Cryptography::CERT_KEY_SPEC::default();
-            let mut free = windows_sys::core::BOOL::default();
-            let res = Cryptography::CryptAcquireCertificatePrivateKey(
+            let flags = self.flags | CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG as u32;
+            let mut handle = HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default();
+            let mut spec = 0;
+            let mut free = BOOL::default();
+            let res = CryptAcquireCertificatePrivateKey(
                 self.cert.0,
                 flags,
                 ptr::null_mut(),
@@ -527,7 +500,7 @@ impl<'a> AcquirePrivateKeyOptions<'a> {
                 return Err(io::Error::last_os_error());
             }
             assert_ne!(free, 0);
-            if spec == Cryptography::CERT_NCRYPT_KEY_SPEC {
+            if spec == CERT_NCRYPT_KEY_SPEC {
                 Ok(PrivateKey::NcryptKey(NcryptKey::from_inner(handle)))
             } else {
                 Ok(PrivateKey::CryptProv(CryptProv::from_inner(handle)))
@@ -585,18 +558,18 @@ impl<'a> SetKeyProvInfo<'a> {
     /// If set, the handle to the key provider can be kept open for subsequent
     /// calls to cryptographic functions.
     pub fn keep_open(&mut self, keep_open: bool) -> &mut SetKeyProvInfo<'a> {
-        self.flag(Cryptography::CERT_SET_KEY_PROV_HANDLE_PROP_ID, keep_open)
+        self.flag(CERT_SET_KEY_PROV_HANDLE_PROP_ID as u32, keep_open)
     }
 
     /// If set, the key container contains machine keys.
     pub fn machine_keyset(&mut self, machine_keyset: bool) -> &mut SetKeyProvInfo<'a> {
-        self.flag(Cryptography::CRYPT_MACHINE_KEYSET, machine_keyset)
+        self.flag(CRYPT_MACHINE_KEYSET as u32, machine_keyset)
     }
 
     /// If set, the key container will attempt to open keys without any user
     /// interface prompts.
     pub fn silent(&mut self, silent: bool) -> &mut SetKeyProvInfo<'a> {
-        self.flag(Cryptography::CRYPT_SILENT, silent)
+        self.flag(CRYPT_SILENT as u32, silent)
     }
 
     fn flag(&mut self, flag: u32, on: bool) -> &mut SetKeyProvInfo<'a> {
@@ -628,7 +601,7 @@ impl<'a> SetKeyProvInfo<'a> {
                 .map(|s| s.as_ptr())
                 .unwrap_or(ptr::null());
 
-            let info = Cryptography::CRYPT_KEY_PROV_INFO {
+            let info = CRYPT_KEY_PROV_INFO {
                 pwszContainerName: container as *mut _,
                 pwszProvName: provider as *mut _,
                 dwProvType: self.type_,
@@ -638,9 +611,9 @@ impl<'a> SetKeyProvInfo<'a> {
                 dwKeySpec: self.key_spec,
             };
 
-            let res = Cryptography::CertSetCertificateContextProperty(
+            let res = CertSetCertificateContextProperty(
                 self.cert.0,
-                Cryptography::CERT_KEY_PROV_INFO_PROP_ID,
+                CERT_KEY_PROV_INFO_PROP_ID as u32,
                 0,
                 &info as *const _ as *const _,
             );
@@ -660,12 +633,12 @@ pub struct KeySpec(u32);
 impl KeySpec {
     /// A key used to encrypt/decrypt session keys.
     pub fn key_exchange() -> KeySpec {
-        KeySpec(Cryptography::AT_KEYEXCHANGE)
+        KeySpec(AT_KEYEXCHANGE as u32)
     }
 
     /// A key used to create and verify digital signatures.
     pub fn signature() -> KeySpec {
-        KeySpec(Cryptography::AT_SIGNATURE)
+        KeySpec(AT_SIGNATURE as u32)
     }
 }
 

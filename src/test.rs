@@ -8,11 +8,16 @@ use std::sync::Once;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use windows_sys::Win32::Foundation;
-use windows_sys::Win32::Security::Cryptography;
-use windows_sys::Win32::System::{SystemInformation, Time};
-
 use crate::alpn_list::AlpnList;
+use crate::bindings::{
+    szOID_RSA_SHA256RSA, CertCreateSelfSignCertificate, CertStrToNameW, CryptAcquireContextW,
+    CryptGenKey, FileTimeToSystemTime, GetSystemTime, SystemTimeToFileTime, AT_KEYEXCHANGE,
+    AT_SIGNATURE, CERT_E_CN_NO_MATCH, CERT_E_EXPIRED, CERT_E_UNTRUSTEDROOT, CERT_X500_NAME_STR,
+    CRYPT_ALGORITHM_IDENTIFIER, CRYPT_DELETEKEYSET, CRYPT_EXPORTABLE, CRYPT_INTEGER_BLOB,
+    CRYPT_KEY_PROV_INFO, CRYPT_MACHINE_KEYSET, CRYPT_NEWKEYSET, ERROR_ACCESS_DENIED, FILETIME,
+    PROV_RSA_FULL, SEC_E_ALGORITHM_MISMATCH, SEC_E_UNSUPPORTED_FUNCTION, SYSTEMTIME,
+    X509_ASN_ENCODING,
+};
 use crate::cert_context::{CertContext, KeySpec};
 use crate::cert_store::{CertAdd, CertStore, Memory};
 use crate::crypt_key::CryptKey;
@@ -45,7 +50,7 @@ fn invalid_algorithms() {
         .acquire(Direction::Outbound);
     assert_eq!(
         creds.err().unwrap().raw_os_error().unwrap(),
-        Foundation::SEC_E_ALGORITHM_MISMATCH as i32
+        SEC_E_ALGORITHM_MISMATCH
     );
 }
 
@@ -90,7 +95,7 @@ fn invalid_protocol() {
     let err = unwrap_handshake(err);
     assert_eq!(
         err.raw_os_error().unwrap(),
-        Foundation::SEC_E_UNSUPPORTED_FUNCTION as i32
+        SEC_E_UNSUPPORTED_FUNCTION
     );
 }
 
@@ -146,7 +151,7 @@ fn shutdown() {
 #[test]
 fn tls_13() {
     if env::var("SCHANNEL_SKIP_TLS_13_TEST") == Ok("1".to_owned()) {
-        return
+        return;
     }
 
     let creds = SchannelCred::builder()
@@ -179,7 +184,7 @@ fn verify_callback_error() {
         .verify_callback(|validation_result| {
             assert!(validation_result.result().is_ok());
             Err(io::Error::from_raw_os_error(
-                Foundation::CERT_E_UNTRUSTEDROOT,
+                CERT_E_UNTRUSTEDROOT,
             ))
         })
         .connect(creds, stream)
@@ -188,7 +193,7 @@ fn verify_callback_error() {
     let err = unwrap_handshake(err);
     assert_eq!(
         err.raw_os_error().unwrap(),
-        Foundation::CERT_E_UNTRUSTEDROOT as i32
+        CERT_E_UNTRUSTEDROOT
     );
 }
 
@@ -280,21 +285,21 @@ fn install_certificate() -> io::Result<CertContext> {
             .encode_utf16()
             .chain(Some(0))
             .collect::<Vec<_>>();
-        let res = Cryptography::CryptAcquireContextW(
+        let res = CryptAcquireContextW(
             &mut provider,
             buffer.as_ptr(),
             ptr::null(),
-            Cryptography::PROV_RSA_FULL,
-            Cryptography::CRYPT_MACHINE_KEYSET,
+            PROV_RSA_FULL as u32,
+            CRYPT_MACHINE_KEYSET as u32,
         );
         if res == 0 {
             // create a new key container (since it does not exist)
-            let res = Cryptography::CryptAcquireContextW(
+            let res = CryptAcquireContextW(
                 &mut provider,
                 buffer.as_ptr(),
                 ptr::null(),
-                Cryptography::PROV_RSA_FULL,
-                Cryptography::CRYPT_NEWKEYSET | Cryptography::CRYPT_MACHINE_KEYSET,
+                PROV_RSA_FULL as u32,
+                (CRYPT_NEWKEYSET | CRYPT_MACHINE_KEYSET) as u32,
             );
             if res == 0 {
                 return Err(Error::last_os_error());
@@ -302,24 +307,24 @@ fn install_certificate() -> io::Result<CertContext> {
         }
 
         // create a new keypair (RSA-2048)
-        let res = Cryptography::CryptGenKey(
+        let res = CryptGenKey(
             provider,
-            Cryptography::AT_SIGNATURE,
-            0x0800 << 16 | Cryptography::CRYPT_EXPORTABLE,
+            AT_SIGNATURE as u32,
+            0x0800 << 16 | CRYPT_EXPORTABLE as u32,
             &mut hkey,
         );
         if res == 0 {
             return Err(Error::last_os_error());
         }
 
-        let key_provider = Cryptography::CRYPT_KEY_PROV_INFO {
+        let key_provider = CRYPT_KEY_PROV_INFO {
             pwszContainerName: buffer.as_mut_ptr(),
             pwszProvName: ptr::null_mut(),
-            dwProvType: Cryptography::PROV_RSA_FULL,
-            dwFlags: Cryptography::CRYPT_MACHINE_KEYSET,
+            dwProvType: PROV_RSA_FULL as u32,
+            dwFlags: CRYPT_MACHINE_KEYSET as u32,
             cProvParam: 0,
             rgProvParam: ptr::null_mut(),
-            dwKeySpec: Cryptography::AT_SIGNATURE,
+            dwKeySpec: AT_SIGNATURE as u32,
         };
         let cert_context = self_signed_cert(
             "CN=localhost,O=schannel-rs,OU=schannel-rs,G=schannel_rs",
@@ -353,7 +358,7 @@ test suite with SCHANNEL_RS_SKIP_SERVER_TESTS=1.
 
 fn self_signed_cert(
     name: &str,
-    key_provider: &Cryptography::CRYPT_KEY_PROV_INFO,
+    key_provider: &CRYPT_KEY_PROV_INFO,
     start_days: i64,
     end_days: i64,
 ) -> io::Result<CertContext> {
@@ -361,10 +366,10 @@ fn self_signed_cert(
         let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         let mut cname_buffer = [0u8; 512];
         let mut cname_len = cname_buffer.len() as u32;
-        let res = Cryptography::CertStrToNameW(
-            Cryptography::X509_ASN_ENCODING,
+        let res = CertStrToNameW(
+            X509_ASN_ENCODING as u32,
             name.as_ptr(),
-            Cryptography::CERT_X500_NAME_STR,
+            CERT_X500_NAME_STR as u32,
             ptr::null_mut(),
             cname_buffer.as_mut_ptr(),
             &mut cname_len,
@@ -374,28 +379,33 @@ fn self_signed_cert(
             return Err(Error::last_os_error());
         }
 
-        let subject_issuer = Cryptography::CRYPT_INTEGER_BLOB {
+        let mut subject_issuer = CRYPT_INTEGER_BLOB {
             cbData: cname_len,
             pbData: cname_buffer.as_mut_ptr(),
         };
-        let sig_algorithm = Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
-            pszObjId: Cryptography::szOID_RSA_SHA256RSA as *mut _,
+        let mut sig_algorithm = CRYPT_ALGORITHM_IDENTIFIER {
+            pszObjId: szOID_RSA_SHA256RSA as *mut _,
             Parameters: mem::zeroed(),
         };
-        let mut now: Foundation::FILETIME = mem::zeroed();
-        SystemInformation::GetSystemTimeAsFileTime(&mut now);
-        let start = offset_file_time(now, start_days)?;
-        let end = offset_file_time(now, end_days)?;
+        let mut system_time: SYSTEMTIME = mem::zeroed();
+        GetSystemTime(&mut system_time);
+        let mut now: FILETIME = mem::zeroed();
+        if SystemTimeToFileTime(&system_time, &mut now) == 0 {
+            return Err(Error::last_os_error());
+        }
+        let mut start = offset_file_time(now, start_days)?;
+        let mut end = offset_file_time(now, end_days)?;
+        let mut key_provider = *key_provider;
 
         // create a self signed certificate
-        let cert_context = Cryptography::CertCreateSelfSignCertificate(
-            Cryptography::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default(),
-            &subject_issuer,
-            Cryptography::CERT_CREATE_SELFSIGN_FLAGS::default(),
-            key_provider,
-            &sig_algorithm,
-            &start,
-            &end,
+        let cert_context = CertCreateSelfSignCertificate(
+            0,
+            &mut subject_issuer,
+            0,
+            &mut key_provider,
+            &mut sig_algorithm,
+            &mut start,
+            &mut end,
             ptr::null_mut(),
         );
         if cert_context.is_null() {
@@ -405,17 +415,17 @@ fn self_signed_cert(
     }
 }
 
-fn offset_file_time(now: Foundation::FILETIME, days: i64) -> io::Result<Foundation::SYSTEMTIME> {
+fn offset_file_time(now: FILETIME, days: i64) -> io::Result<SYSTEMTIME> {
     // FILETIME counts 100-nanosecond intervals.
     let timestamp = (i64::from(now.dwLowDateTime) | (i64::from(now.dwHighDateTime) << 32))
         + days * 24 * 60 * 60 * 10_000_000;
-    let time = Foundation::FILETIME {
+    let time = FILETIME {
         dwLowDateTime: timestamp as u32,
         dwHighDateTime: (timestamp >> 32) as u32,
     };
     unsafe {
         let mut system_time = mem::zeroed();
-        if Time::FileTimeToSystemTime(&time, &mut system_time) == 0 {
+        if FileTimeToSystemTime(&time, &mut system_time) == 0 {
             return Err(Error::last_os_error());
         }
         Ok(system_time)
@@ -430,12 +440,12 @@ impl Drop for LoopbackKeyset {
     fn drop(&mut self) {
         unsafe {
             let mut unused = 0;
-            Cryptography::CryptAcquireContextW(
+            CryptAcquireContextW(
                 &mut unused,
                 self.0.as_ptr(),
                 ptr::null(),
-                Cryptography::PROV_RSA_FULL,
-                Cryptography::CRYPT_DELETEKEYSET,
+                PROV_RSA_FULL as u32,
+                CRYPT_DELETEKEYSET as u32,
             );
         }
     }
@@ -468,23 +478,23 @@ impl LoopbackIdentity {
         let mut keyset = LoopbackKeyset(name.encode_utf16().chain(Some(0)).collect());
         let _key = unsafe {
             let mut handle = 0;
-            let res = Cryptography::CryptGenKey(
+            let res = CryptGenKey(
                 provider.as_inner(),
-                Cryptography::AT_KEYEXCHANGE,
+                AT_KEYEXCHANGE as u32,
                 2048 << 16,
                 &mut handle,
             );
             assert_ne!(res, 0, "CryptGenKey: {}", Error::last_os_error());
             CryptKey::from_inner(handle)
         };
-        let key_provider = Cryptography::CRYPT_KEY_PROV_INFO {
+        let key_provider = CRYPT_KEY_PROV_INFO {
             pwszContainerName: keyset.0.as_mut_ptr(),
             pwszProvName: ptr::null_mut(),
-            dwProvType: Cryptography::PROV_RSA_FULL,
+            dwProvType: PROV_RSA_FULL as u32,
             dwFlags: 0,
             cProvParam: 0,
             rgProvParam: ptr::null_mut(),
-            dwKeySpec: Cryptography::AT_KEYEXCHANGE,
+            dwKeySpec: AT_KEYEXCHANGE as u32,
         };
         let cert = self_signed_cert(
             &format!("CN={}", Self::DOMAIN),
@@ -585,7 +595,7 @@ fn expired_cert() {
                 .domain(LoopbackIdentity::DOMAIN)
                 .cert_store(identity.trust_store()),
         ),
-        Foundation::CERT_E_EXPIRED,
+        CERT_E_EXPIRED,
     );
 }
 
@@ -594,7 +604,7 @@ fn self_signed_cert_rejected() {
     let identity = LoopbackIdentity::valid();
     assert_handshake_error(
         identity.connect(tls_stream::Builder::new().domain(LoopbackIdentity::DOMAIN)),
-        Foundation::CERT_E_UNTRUSTEDROOT,
+        CERT_E_UNTRUSTEDROOT,
     );
 }
 
@@ -620,7 +630,7 @@ fn wrong_host_cert() {
                 .domain("wrong-host.test")
                 .cert_store(identity.trust_store()),
         ),
-        Foundation::CERT_E_CN_NO_MATCH,
+        CERT_E_CN_NO_MATCH,
     );
 }
 
@@ -655,7 +665,7 @@ fn validation_failure_after_interrupted_handshake() {
     let server = identity.serve(server);
     let handshake = interrupted.handshake();
     let _ = server.join().unwrap();
-    assert_handshake_error(handshake, Foundation::CERT_E_UNTRUSTEDROOT);
+    assert_handshake_error(handshake, CERT_E_UNTRUSTEDROOT);
 }
 
 #[test]
@@ -668,7 +678,7 @@ fn verify_callback_success() {
                 .verify_callback(|validation| {
                     assert_eq!(
                         validation.result().unwrap_err().raw_os_error(),
-                        Some(Foundation::CERT_E_UNTRUSTEDROOT)
+                        Some(CERT_E_UNTRUSTEDROOT)
                     );
                     Ok(())
                 }),
@@ -681,7 +691,7 @@ fn verify_callback_success() {
 fn verify_callback_gives_failed_cert() {
     let identity = LoopbackIdentity::valid();
     let expected_cert = identity.cert.to_der().to_vec();
-    let callback_error = Foundation::ERROR_ACCESS_DENIED as i32;
+    let callback_error = ERROR_ACCESS_DENIED;
     assert_handshake_error(
         identity.connect(
             tls_stream::Builder::new()

@@ -4,24 +4,31 @@ use std::io;
 use std::ptr;
 use std::slice;
 
-use windows_sys::Win32::Security::Cryptography;
-use windows_sys::Win32::Foundation;
+use crate::bindings::{
+    CryptAcquireContextW, CryptDecodeObjectEx, CryptImportKey, CryptReleaseContext,
+    CryptStringToBinaryA, LocalFree, CRYPT_DECODE_ALLOC_FLAG, CRYPT_MACHINE_KEYSET,
+    CRYPT_NEWKEYSET, CRYPT_PRIVATE_KEY_INFO, CRYPT_SILENT, CRYPT_STRING_BASE64_ANY,
+    CRYPT_VERIFYCONTEXT, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, PKCS_7_ASN_ENCODING,
+    PKCS_PRIVATE_KEY_INFO, PKCS_RSA_PRIVATE_KEY, PROV_DH_SCHANNEL, PROV_DSS, PROV_DSS_DH,
+    PROV_FORTEZZA, PROV_MS_EXCHANGE, PROV_RSA_AES, PROV_RSA_FULL, PROV_RSA_SCHANNEL, PROV_RSA_SIG,
+    PROV_SSL, X509_ASN_ENCODING,
+};
 
 use crate::crypt_key::CryptKey;
 use crate::Inner;
 
 /// A CryptoAPI handle to a provider of a key.
-pub struct CryptProv(Cryptography::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE);
+pub struct CryptProv(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE);
 
 impl Drop for CryptProv {
     fn drop(&mut self) {
         unsafe {
-            Cryptography::CryptReleaseContext(self.0, 0);
+            CryptReleaseContext(self.0, 0);
         }
     }
 }
 
-inner!(CryptProv, Cryptography::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE);
+inner!(CryptProv, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE);
 
 impl CryptProv {
     /// Imports a key into this provider.
@@ -63,23 +70,23 @@ impl AcquireOptions {
 
     /// If set, private keys will not be accessible or persisted.
     pub fn verify_context(&mut self, verify_context: bool) -> &mut AcquireOptions {
-        self.flag(Cryptography::CRYPT_VERIFYCONTEXT, verify_context)
+        self.flag(CRYPT_VERIFYCONTEXT, verify_context)
     }
 
     /// If set, the container will be created.
     pub fn new_keyset(&mut self, new_keyset: bool) -> &mut AcquireOptions {
-        self.flag(Cryptography::CRYPT_NEWKEYSET, new_keyset)
+        self.flag(CRYPT_NEWKEYSET as u32, new_keyset)
     }
 
     /// If set, the container will be stored as a machine rather than user keys.
     pub fn machine_keyset(&mut self, machine_keyset: bool) -> &mut AcquireOptions {
-        self.flag(Cryptography::CRYPT_MACHINE_KEYSET, machine_keyset)
+        self.flag(CRYPT_MACHINE_KEYSET as u32, machine_keyset)
     }
 
     /// If set, an error will be returned if user intervention is required
     /// rather than displaying a dialog.
     pub fn silent(&mut self, silent: bool) -> &mut AcquireOptions {
-        self.flag(Cryptography::CRYPT_SILENT, silent)
+        self.flag(CRYPT_SILENT as u32, silent)
     }
 
     fn flag(&mut self, flag: u32, on: bool) -> &mut AcquireOptions {
@@ -107,7 +114,7 @@ impl AcquireOptions {
                 .unwrap_or(ptr::null());
 
             let mut prov = 0;
-            let res = Cryptography::CryptAcquireContextW(
+            let res = CryptAcquireContextW(
                 &mut prov,
                 container as *mut _,
                 provider as *mut _,
@@ -131,43 +138,43 @@ pub struct ProviderType(u32);
 #[allow(missing_docs)]
 impl ProviderType {
     pub fn rsa_full() -> ProviderType {
-        ProviderType(Cryptography::PROV_RSA_FULL)
+        ProviderType(PROV_RSA_FULL as u32)
     }
 
     pub fn rsa_aes() -> ProviderType {
-        ProviderType(Cryptography::PROV_RSA_AES)
+        ProviderType(PROV_RSA_AES as u32)
     }
 
     pub fn rsa_sig() -> ProviderType {
-        ProviderType(Cryptography::PROV_RSA_SIG)
+        ProviderType(PROV_RSA_SIG as u32)
     }
 
     pub fn rsa_schannel() -> ProviderType {
-        ProviderType(Cryptography::PROV_RSA_SCHANNEL)
+        ProviderType(PROV_RSA_SCHANNEL as u32)
     }
 
     pub fn dss() -> ProviderType {
-        ProviderType(Cryptography::PROV_DSS)
+        ProviderType(PROV_DSS as u32)
     }
 
     pub fn dss_dh() -> ProviderType {
-        ProviderType(Cryptography::PROV_DSS_DH)
+        ProviderType(PROV_DSS_DH as u32)
     }
 
     pub fn dh_schannel() -> ProviderType {
-        ProviderType(Cryptography::PROV_DH_SCHANNEL)
+        ProviderType(PROV_DH_SCHANNEL as u32)
     }
 
     pub fn fortezza() -> ProviderType {
-        ProviderType(Cryptography::PROV_FORTEZZA)
+        ProviderType(PROV_FORTEZZA as u32)
     }
 
     pub fn ms_exchange() -> ProviderType {
-        ProviderType(Cryptography::PROV_MS_EXCHANGE)
+        ProviderType(PROV_MS_EXCHANGE as u32)
     }
 
     pub fn ssl() -> ProviderType {
-        ProviderType(Cryptography::PROV_SSL)
+        ProviderType(PROV_SSL as u32)
     }
 
     pub fn as_raw(&self) -> u32 {
@@ -188,12 +195,12 @@ impl<'a> ImportOptions<'a> {
             assert!(der.len() <= u32::max_value() as usize);
             let mut buf = ptr::null_mut();
             let mut len = 0;
-            let res = Cryptography::CryptDecodeObjectEx(
-                Cryptography::X509_ASN_ENCODING | Cryptography::PKCS_7_ASN_ENCODING,
-                Cryptography::PKCS_RSA_PRIVATE_KEY,
+            let res = CryptDecodeObjectEx(
+                (X509_ASN_ENCODING | PKCS_7_ASN_ENCODING) as u32,
+                PKCS_RSA_PRIVATE_KEY,
                 der.as_ptr(),
                 der.len() as u32,
-                Cryptography::CRYPT_DECODE_ALLOC_FLAG,
+                CRYPT_DECODE_ALLOC_FLAG as u32,
                 ptr::null_mut(),
                 &mut buf as *mut _ as *mut c_void,
                 &mut len,
@@ -203,8 +210,8 @@ impl<'a> ImportOptions<'a> {
             }
 
             let mut key = 0;
-            let res = Cryptography::CryptImportKey(self.prov.0, buf, len, 0, self.flags, &mut key);
-            Foundation::LocalFree(buf as *mut _);
+            let res = CryptImportKey(self.prov.0, buf, len, 0, self.flags, &mut key);
+            LocalFree(buf as *mut _);
 
             if res != 0 {
                 Ok(CryptKey::from_inner(key))
@@ -222,12 +229,12 @@ impl<'a> ImportOptions<'a> {
             // Decode the der format into a CRYPT_PRIVATE_KEY_INFO struct
             let mut buf = ptr::null_mut();
             let mut len = 0;
-            let res = Cryptography::CryptDecodeObjectEx(
-                Cryptography::X509_ASN_ENCODING | Cryptography::PKCS_7_ASN_ENCODING,
-                Cryptography::PKCS_PRIVATE_KEY_INFO,
+            let res = CryptDecodeObjectEx(
+                (X509_ASN_ENCODING | PKCS_7_ASN_ENCODING) as u32,
+                PKCS_PRIVATE_KEY_INFO,
                 der.as_ptr(),
                 der.len() as u32,
-                Cryptography::CRYPT_DECODE_ALLOC_FLAG,
+                CRYPT_DECODE_ALLOC_FLAG as u32,
                 ptr::null_mut(),
                 &mut buf as *mut _ as *mut c_void,
                 &mut len,
@@ -235,11 +242,11 @@ impl<'a> ImportOptions<'a> {
             if res == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let pkey: Cryptography::CRYPT_PRIVATE_KEY_INFO = *buf;
+            let pkey: CRYPT_PRIVATE_KEY_INFO = *buf;
             let pkey = pkey.PrivateKey;
 
             let res = self.import(slice::from_raw_parts(pkey.pbData, pkey.cbData as usize));
-            Foundation::LocalFree(buf as *mut _);
+            LocalFree(buf as *mut _);
             res
         }
     }
@@ -269,10 +276,10 @@ impl<'a> ImportOptions<'a> {
             // Decode the pem wrapper before passing it to import_pkcs8
             // Call once first to figure out the necessary buffer size
             let mut len = 0;
-            let res = Cryptography::CryptStringToBinaryA(
+            let res = CryptStringToBinaryA(
                 pem.as_ptr(),
                 pem.len() as u32,
-                Cryptography::CRYPT_STRING_BASE64_ANY,
+                CRYPT_STRING_BASE64_ANY as u32,
                 ptr::null_mut(),
                 &mut len,
                 ptr::null_mut(),
@@ -284,10 +291,10 @@ impl<'a> ImportOptions<'a> {
 
             // Call second time to actually get the DER bytes
             let mut der_buf = vec![0; len as usize];
-            let res = Cryptography::CryptStringToBinaryA(
+            let res = CryptStringToBinaryA(
                 pem.as_ptr(),
                 pem.len() as u32,
-                Cryptography::CRYPT_STRING_BASE64_ANY,
+                CRYPT_STRING_BASE64_ANY as u32,
                 der_buf.as_mut_ptr(),
                 &mut len,
                 ptr::null_mut(),
@@ -303,7 +310,7 @@ impl<'a> ImportOptions<'a> {
 
 #[cfg(test)]
 mod test {
-    use windows_sys::Win32::Security::Cryptography::CRYPT_STRING_BASE64HEADER;
+    use crate::bindings::CRYPT_STRING_BASE64HEADER;
 
     use super::*;
 
@@ -324,10 +331,10 @@ mod test {
         let der = unsafe {
             let mut len = 0;
             assert_ne!(
-                Cryptography::CryptStringToBinaryA(
+                CryptStringToBinaryA(
                     key.as_ptr(),
                     key.len() as u32,
-                    CRYPT_STRING_BASE64HEADER,
+                    CRYPT_STRING_BASE64HEADER as u32,
                     ptr::null_mut(),
                     &mut len,
                     ptr::null_mut(),
@@ -337,10 +344,10 @@ mod test {
             );
             let mut buf = vec![0; len as usize];
             assert_ne!(
-                Cryptography::CryptStringToBinaryA(
+                CryptStringToBinaryA(
                     key.as_ptr(),
                     key.len() as u32,
-                    CRYPT_STRING_BASE64HEADER,
+                    CRYPT_STRING_BASE64HEADER as u32,
                     buf.as_mut_ptr(),
                     &mut len,
                     ptr::null_mut(),

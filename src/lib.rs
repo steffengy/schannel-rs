@@ -6,7 +6,13 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use windows_sys::Win32::Security::Authentication::Identity;
+use crate::bindings::{
+    SecBuffer, SecBufferDesc, ASC_REQ_ALLOCATE_MEMORY, ASC_REQ_CONFIDENTIALITY,
+    ASC_REQ_REPLAY_DETECT, ASC_REQ_SEQUENCE_DETECT, ASC_REQ_STREAM, ISC_REQ_ALLOCATE_MEMORY,
+    ISC_REQ_CONFIDENTIALITY, ISC_REQ_INTEGRITY, ISC_REQ_MANUAL_CRED_VALIDATION,
+    ISC_REQ_REPLAY_DETECT, ISC_REQ_SEQUENCE_DETECT, ISC_REQ_STREAM, ISC_REQ_USE_SUPPLIED_CREDS,
+    SECBUFFER_VERSION,
+};
 
 macro_rules! inner {
     ($t:path, $raw:ty) => {
@@ -64,26 +70,29 @@ pub mod schannel_cred;
 pub mod tls_stream;
 
 mod alpn_list;
+#[allow(non_camel_case_types, non_snake_case)]
+#[cfg_attr(not(test), allow(dead_code))]
+mod bindings;
 mod context_buffer;
 mod security_context;
 
 #[cfg(test)]
 mod test;
 
-const ACCEPT_REQUESTS: u32 = Identity::ASC_REQ_ALLOCATE_MEMORY
-    | Identity::ASC_REQ_CONFIDENTIALITY
-    | Identity::ASC_REQ_SEQUENCE_DETECT
-    | Identity::ASC_REQ_STREAM
-    | Identity::ASC_REQ_REPLAY_DETECT;
+const ACCEPT_REQUESTS: u32 = (ASC_REQ_ALLOCATE_MEMORY
+    | ASC_REQ_CONFIDENTIALITY
+    | ASC_REQ_SEQUENCE_DETECT
+    | ASC_REQ_STREAM
+    | ASC_REQ_REPLAY_DETECT) as u32;
 
-const INIT_REQUESTS: u32 = Identity::ISC_REQ_CONFIDENTIALITY
-    | Identity::ISC_REQ_INTEGRITY
-    | Identity::ISC_REQ_REPLAY_DETECT
-    | Identity::ISC_REQ_SEQUENCE_DETECT
-    | Identity::ISC_REQ_MANUAL_CRED_VALIDATION
-    | Identity::ISC_REQ_ALLOCATE_MEMORY
-    | Identity::ISC_REQ_STREAM
-    | Identity::ISC_REQ_USE_SUPPLIED_CREDS;
+const INIT_REQUESTS: u32 = (ISC_REQ_CONFIDENTIALITY
+    | ISC_REQ_INTEGRITY
+    | ISC_REQ_REPLAY_DETECT
+    | ISC_REQ_SEQUENCE_DETECT
+    | ISC_REQ_MANUAL_CRED_VALIDATION
+    | ISC_REQ_ALLOCATE_MEMORY
+    | ISC_REQ_STREAM
+    | ISC_REQ_USE_SUPPLIED_CREDS) as u32;
 
 trait Inner<T> {
     unsafe fn from_inner(t: T) -> Self;
@@ -93,21 +102,21 @@ trait Inner<T> {
     fn get_mut(&mut self) -> &mut T;
 }
 
-unsafe fn secbuf(buftype: u32, bytes: Option<&mut [u8]>) -> Identity::SecBuffer {
+unsafe fn secbuf(buftype: i32, bytes: Option<&mut [u8]>) -> SecBuffer {
     let (ptr, len) = match bytes {
         Some(bytes) => (bytes.as_mut_ptr(), bytes.len() as u32),
         None => (ptr::null_mut(), 0),
     };
-    Identity::SecBuffer {
-        BufferType: buftype,
+    SecBuffer {
+        BufferType: buftype as u32,
         cbBuffer: len,
         pvBuffer: ptr as *mut c_void,
     }
 }
 
-unsafe fn secbuf_desc(bufs: &mut [Identity::SecBuffer]) -> Identity::SecBufferDesc {
-    Identity::SecBufferDesc {
-        ulVersion: Identity::SECBUFFER_VERSION,
+unsafe fn secbuf_desc(bufs: &mut [SecBuffer]) -> SecBufferDesc {
+    SecBufferDesc {
+        ulVersion: SECBUFFER_VERSION as u32,
         cBuffers: bufs.len() as u32,
         pBuffers: bufs.as_mut_ptr(),
     }
