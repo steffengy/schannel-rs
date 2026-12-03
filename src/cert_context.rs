@@ -141,7 +141,7 @@ impl CertContext {
     /// Decodes a PEM-formatted X509 certificate.
     pub fn from_pem(pem: &str) -> io::Result<CertContext> {
         unsafe {
-            assert!(pem.len() <= u32::max_value() as usize);
+            assert!(pem.len() <= u32::MAX as usize);
 
             let mut len = 0;
             let ok = CryptStringToBinaryA(

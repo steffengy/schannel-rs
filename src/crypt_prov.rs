@@ -192,7 +192,7 @@ impl<'a> ImportOptions<'a> {
     /// Imports a DER-encoded PKCS1 private key.
     pub fn import(&mut self, der: &[u8]) -> io::Result<CryptKey> {
         unsafe {
-            assert!(der.len() <= u32::max_value() as usize);
+            assert!(der.len() <= u32::MAX as usize);
             let mut buf = ptr::null_mut();
             let mut len = 0;
             let res = CryptDecodeObjectEx(
@@ -224,7 +224,7 @@ impl<'a> ImportOptions<'a> {
     /// Imports a DER-encoded PKCS8 private key.
     pub fn import_pkcs8(&mut self, der: &[u8]) -> io::Result<CryptKey> {
         unsafe {
-            assert!(der.len() <= u32::max_value() as usize);
+            assert!(der.len() <= u32::MAX as usize);
 
             // Decode the der format into a CRYPT_PRIVATE_KEY_INFO struct
             let mut buf = ptr::null_mut();
@@ -271,7 +271,7 @@ impl<'a> ImportOptions<'a> {
             ));
         }
         unsafe {
-            assert!(pem.len() <= u32::max_value() as usize);
+            assert!(pem.len() <= u32::MAX as usize);
 
             // Decode the pem wrapper before passing it to import_pkcs8
             // Call once first to figure out the necessary buffer size

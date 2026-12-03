@@ -377,7 +377,7 @@ impl PfxImportOptions {
     pub fn import(&self, data: &[u8]) -> io::Result<CertStore> {
         unsafe {
             let blob = CRYPT_INTEGER_BLOB {
-                cbData: cmp::min(data.len(), u32::max_value() as usize) as u32,
+                cbData: cmp::min(data.len(), u32::MAX as usize) as u32,
                 pbData: data.as_ptr() as *mut _,
             };
             let password = self.password.as_ref().map_or(ptr::null(), |p| p.as_ptr());
