@@ -206,6 +206,7 @@ impl Builder {
                 validated: false,
             },
             needs_read: 1,
+            received_close_notify: false,
             dec_in: Cursor::new(Vec::new()),
             enc_in: Cursor::new(Vec::new()),
             out_buf: Cursor::new(buf.map(|b| b.to_owned()).unwrap_or_else(Vec::new)),
@@ -245,6 +246,8 @@ pub struct TlsStream<S> {
     server: bool,
     accept_first: bool,
     needs_read: usize,
+    /// set when the peer has closed its side of the connection with a close_notify alert
+    received_close_notify: bool,
     // valid from position() to len()
     dec_in: Cursor<Vec<u8>>,
     // valid from 0 to position()
@@ -875,7 +878,10 @@ where
                     };
                     Ok(false)
                 }
-                SEC_I_CONTEXT_EXPIRED => Ok(true),
+                SEC_I_CONTEXT_EXPIRED => {
+                    self.received_close_notify = true;
+                    Ok(true)
+                }
                 SEC_I_RENEGOTIATE => {
                     self.state = State::Initializing {
                         needs_flush: false,
@@ -1029,6 +1035,11 @@ where
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         while self.get_buf().is_empty() {
             if self.initialize()?.is_none() {
+                break;
+            }
+
+            // The alert is still in enc_in, but can't be decrypted a second time.
+            if self.received_close_notify {
                 break;
             }
 
