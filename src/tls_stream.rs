@@ -940,7 +940,13 @@ where
                     self.out_buf.set_position(0);
                     Ok(())
                 }
-                err => Err(io::Error::from_raw_os_error(err)),
+                err => {
+                    // out_buf still holds the unencrypted message. Discard it,
+                    // or the next write_out() sends it to the peer.
+                    self.out_buf.get_mut().clear();
+                    self.out_buf.set_position(0);
+                    Err(io::Error::from_raw_os_error(err))
+                }
             }
         }
     }
@@ -1052,5 +1058,54 @@ where
         let pos = self.dec_in.position() + amt as u64;
         assert!(pos <= self.dec_in.get_ref().len() as u64);
         self.dec_in.set_position(pos);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::schannel_cred::Direction;
+
+    #[test]
+    fn failed_encryption_does_not_send_plaintext() {
+        let mut stream = TlsStream {
+            cred: SchannelCred::builder()
+                .acquire(Direction::Outbound)
+                .unwrap(),
+            // EncryptMessage fails with this invalid context.
+            context: unsafe { SecurityContext::from_inner(mem::zeroed()) },
+            cert_store: None,
+            domain: None,
+            use_sni: true,
+            accept_invalid_hostnames: false,
+            verify_callback: None,
+            stream: Cursor::new(Vec::new()),
+            state: State::Streaming {
+                sizes: SecPkgContext_StreamSizes {
+                    cbHeader: 5,
+                    cbTrailer: 16,
+                    cbMaximumMessage: 1024,
+                    cBuffers: 4,
+                    cbBlockSize: 1,
+                },
+            },
+            server: false,
+            accept_first: false,
+            needs_read: 0,
+            dec_in: Cursor::new(Vec::new()),
+            enc_in: Cursor::new(Vec::new()),
+            out_buf: Cursor::new(Vec::new()),
+            last_write_len: 0,
+            requested_application_protocols: None,
+            is_renegotiating: false,
+        };
+
+        stream.write(b"secret").unwrap_err();
+        stream.flush().unwrap();
+        assert_eq!(stream.get_ref().get_ref(), b"");
+
+        // This must not report success for data that was never encrypted.
+        stream.write(b"secret").unwrap_err();
+        assert_eq!(stream.get_ref().get_ref(), b"");
     }
 }
