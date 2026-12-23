@@ -1,9 +1,8 @@
 //! Bindings to Windows `PCCERT_CONTEXT` APIs.
 
-use std::ffi::{c_void, CStr, OsString};
+use std::ffi::{c_void, CStr};
 use std::io;
 use std::mem;
-use std::os::windows::prelude::*;
 use std::ptr;
 use std::slice;
 
@@ -411,9 +410,9 @@ impl CertContext {
             }
 
             // Divide by 2 b/c `len` is the byte length, but we're allocating
-            // u16 pairs which are 2 bytes each.
-            let amt = (len / 2) as usize;
-            let mut buf = vec![0u16; amt];
+            // u16 pairs which are 2 bytes each. Round up, so that a property
+            // with an odd length still fits.
+            let mut buf = vec![0u16; (len as usize + 1) / 2];
             let ret = CertGetCertificateContextProperty(
                 self.0,
                 prop,
@@ -424,8 +423,12 @@ impl CertContext {
                 return Err(io::Error::last_os_error());
             }
 
-            // Chop off the trailing nul byte
-            Ok(OsString::from_wide(&buf[..amt - 1]).into_string().unwrap())
+            // Drop an incomplete last code unit and chop off the trailing nul
+            buf.truncate(len as usize / 2);
+            if buf.last() == Some(&0) {
+                buf.pop();
+            }
+            String::from_utf16(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
         }
     }
 
@@ -664,6 +667,56 @@ mod test {
         let der = CertContext::new(der).unwrap();
         let pem = CertContext::from_pem(pem).unwrap();
         assert_eq!(der, pem);
+    }
+
+    fn set_raw_friendly_name(cert: &CertContext, name: &[u8]) {
+        let blob = CRYPT_INTEGER_BLOB {
+            cbData: name.len() as u32,
+            pbData: name.as_ptr() as *mut _,
+        };
+        let ret = unsafe {
+            CertSetCertificateContextProperty(
+                cert.0,
+                CERT_FRIENDLY_NAME_PROP_ID as u32,
+                0,
+                &blob as *const _ as *const _,
+            )
+        };
+        assert_ne!(ret, 0);
+    }
+
+    #[test]
+    fn friendly_name() {
+        let cert = CertContext::new(include_bytes!("../test/cert.der")).unwrap();
+
+        cert.set_friendly_name("n\u{e4}me \u{1f512}").unwrap();
+        assert_eq!(cert.friendly_name().unwrap(), "n\u{e4}me \u{1f512}");
+
+        cert.set_friendly_name("").unwrap();
+        assert_eq!(cert.friendly_name().unwrap(), "");
+    }
+
+    #[test]
+    fn friendly_name_invalid_utf16() {
+        let cert = CertContext::new(include_bytes!("../test/cert.der")).unwrap();
+        // an unpaired surrogate
+        set_raw_friendly_name(&cert, b"a\0\x00\xd8\0\0");
+        let err = cert.friendly_name().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn friendly_name_without_nul() {
+        let cert = CertContext::new(include_bytes!("../test/cert.der")).unwrap();
+        set_raw_friendly_name(&cert, b"a\0b\0");
+        assert_eq!(cert.friendly_name().unwrap(), "ab");
+
+        // an odd number of bytes
+        set_raw_friendly_name(&cert, b"a\0b\0c");
+        assert_eq!(cert.friendly_name().unwrap(), "ab");
+
+        set_raw_friendly_name(&cert, b"");
+        assert_eq!(cert.friendly_name().unwrap(), "");
     }
 
     #[test]
