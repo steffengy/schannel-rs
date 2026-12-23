@@ -793,6 +793,12 @@ where
         while self.out_buf.position() as usize != self.out_buf.get_ref().len() {
             let position = self.out_buf.position() as usize;
             let nwritten = self.stream.write(&self.out_buf.get_ref()[position..])?;
+            if nwritten == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write the buffered TLS data",
+                ));
+            }
             out += nwritten;
             self.out_buf.set_position((position + nwritten) as u64);
         }

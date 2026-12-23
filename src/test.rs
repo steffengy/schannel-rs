@@ -669,6 +669,36 @@ fn validation_failure_after_interrupted_handshake() {
 }
 
 #[test]
+fn write_zero_is_an_error() {
+    /// A stream that accepts no bytes, like a full `&mut [u8]`.
+    #[derive(Debug)]
+    struct Full;
+
+    impl Read for Full {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let creds = loopback_creds().acquire(Direction::Outbound).unwrap();
+    let err = tls_stream::Builder::new()
+        .domain(LoopbackIdentity::DOMAIN)
+        .connect(creds, Full)
+        .unwrap_err();
+    assert_eq!(unwrap_handshake(err).kind(), io::ErrorKind::WriteZero);
+}
+
+#[test]
 fn verify_callback_success() {
     let identity = LoopbackIdentity::valid();
     let stream = identity
