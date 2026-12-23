@@ -1091,6 +1091,32 @@ fn test_alpn_list() {
     );
 }
 
+#[test]
+fn invalid_alpn_protocols() {
+    let max_proto = [b'a'; 255];
+    // Encodes to 256 * 256 bytes, one more than the list length field can hold.
+    let long_list = vec![&max_proto[..]; 256];
+    let long_proto = [b'a'; 256];
+    let cases: [&[&[u8]]; 3] = [&[b"h2", b""], &[&long_proto], &long_list];
+
+    for protos in cases {
+        let list = protos.iter().map(|p| p.to_vec()).collect::<Vec<_>>();
+        let err = AlpnList::check(&list).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let (client, _server) = loopback_sockets();
+        let creds = loopback_creds().acquire(Direction::Outbound).unwrap();
+        let err = tls_stream::Builder::new()
+            .domain(LoopbackIdentity::DOMAIN)
+            .request_application_protocols(protos)
+            .connect(creds, client)
+            .unwrap_err();
+        assert_eq!(unwrap_handshake(err).kind(), io::ErrorKind::InvalidInput);
+    }
+
+    assert!(AlpnList::check(&[max_proto.to_vec(), b"h2".to_vec()]).is_ok());
+}
+
 /// This should reproduce renegotiation error on TLS1.3.
 /// It also verifies the same works on TLS1.2 because why not.
 #[test]

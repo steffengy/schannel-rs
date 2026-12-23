@@ -1,4 +1,5 @@
 use std::alloc;
+use std::io;
 use std::mem;
 use std::ptr;
 use std::slice;
@@ -29,6 +30,27 @@ impl Drop for AlpnList {
 }
 
 impl AlpnList {
+    /// Checks that `protos` can be represented in the ALPN wire format, which stores the length of
+    /// each protocol in one byte and the length of the whole list in two bytes.
+    pub fn check(protos: &[Vec<u8>]) -> io::Result<()> {
+        if protos
+            .iter()
+            .any(|alpn| alpn.is_empty() || alpn.len() > u8::MAX as usize)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "application protocols must be 1 to 255 bytes long",
+            ));
+        }
+        if protos.iter().map(|alpn| alpn.len() + 1).sum::<usize>() > u16::MAX as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the list of application protocols is too long",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn new(protos: &[Vec<u8>]) -> Self {
         // ALPN wire format is each ALPN preceded by its length as a byte.
         let mut alpn_wire_format =

@@ -118,6 +118,9 @@ impl Builder {
     }
 
     /// Requests one of a set of application protocols using alpn
+    ///
+    /// Each protocol must be 1 to 255 bytes long, otherwise `connect` and
+    /// `accept` fail with `io::ErrorKind::InvalidInput`.
     pub fn request_application_protocols(&mut self, alpns: &[&[u8]]) -> &mut Builder {
         self.requested_application_protocols =
             Some(alpns.iter().map(|bytes| bytes.to_vec()).collect::<Vec<_>>());
@@ -174,6 +177,10 @@ impl Builder {
     where
         S: Read + Write,
     {
+        if let Some(ref protos) = self.requested_application_protocols {
+            AlpnList::check(protos).map_err(HandshakeError::Failure)?;
+        }
+
         let domain = match self.domain {
             Some(ref domain) if self.use_sni => Some(&domain[..]),
             _ => None,
