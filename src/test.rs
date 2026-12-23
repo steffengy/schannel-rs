@@ -708,6 +708,38 @@ fn verify_callback_gives_failed_cert() {
     );
 }
 
+#[test]
+fn read_after_close_notify() {
+    let identity = LoopbackIdentity::valid();
+    let (client, server) = loopback_sockets();
+    let creds = loopback_creds()
+        .cert(identity.cert.clone())
+        .acquire(Direction::Inbound)
+        .unwrap();
+    let server = thread::spawn(move || {
+        let mut stream = tls_stream::Builder::new().accept(creds, server).unwrap();
+        stream.write_all(b"ok").unwrap();
+        stream.shutdown().unwrap();
+        // Keep the socket open until the client is done.
+        stream
+    });
+
+    let creds = loopback_creds().acquire(Direction::Outbound).unwrap();
+    let mut stream = tls_stream::Builder::new()
+        .domain(LoopbackIdentity::DOMAIN)
+        .cert_store(identity.trust_store())
+        .connect(creds, client)
+        .unwrap();
+    let _server = server.join().unwrap();
+
+    let mut data = Vec::new();
+    stream.read_to_end(&mut data).unwrap();
+    assert_eq!(data, b"ok");
+    for _ in 0..2 {
+        assert_eq!(stream.read(&mut [0; 16]).unwrap(), 0);
+    }
+}
+
 fn local_root_store() -> CertStore {
     if env::var("APPVEYOR").is_ok() || env::var("CI").is_ok() {
         CertStore::open_local_machine("Root").unwrap()
